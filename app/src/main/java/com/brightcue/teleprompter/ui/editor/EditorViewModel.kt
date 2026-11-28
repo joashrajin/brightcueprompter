@@ -96,10 +96,34 @@ class EditorViewModel(
     }
 
     fun saveImmediately(onSaved: ((String) -> Unit)? = null) {
+        if (onSaved == null) {
+            val snapshot = buildDirtySnapshot() ?: return
+            scriptRepository.saveScriptAsync(snapshot)
+            return
+        }
         viewModelScope.launch {
             persistIfDirty()
-            onSaved?.invoke(_uiState.value.scriptId)
+            onSaved(_uiState.value.scriptId)
         }
+    }
+
+    private fun buildDirtySnapshot(): Script? {
+        val state = _uiState.value
+        if (!state.isLoaded) return null
+        if (state.title == lastPersistedTitle && state.body == lastPersistedBody) return null
+        lastPersistedTitle = state.title
+        lastPersistedBody = state.body
+        return Script(
+            id = state.scriptId,
+            title = state.title,
+            body = state.body,
+            updatedAtEpochMs = System.currentTimeMillis()
+        )
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        buildDirtySnapshot()?.let { scriptRepository.saveScriptAsync(it) }
     }
 
     private suspend fun persistIfDirty() {

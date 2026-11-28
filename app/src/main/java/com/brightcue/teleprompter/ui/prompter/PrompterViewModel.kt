@@ -7,6 +7,7 @@ import com.brightcue.teleprompter.data.ScriptRepository
 import com.brightcue.teleprompter.data.SettingsRepository
 import com.brightcue.teleprompter.data.model.PrompterSettings
 import com.brightcue.teleprompter.data.model.TrackingMode
+import com.brightcue.teleprompter.speech.alignment.AlignmentUpdate
 import com.brightcue.teleprompter.speech.alignment.ScriptAligner
 import com.brightcue.teleprompter.speech.alignment.ScriptToken
 import com.brightcue.teleprompter.speech.engine.EngineAvailability
@@ -39,7 +40,8 @@ data class PrompterUiState(
     val audioLevel: Float = 0f,
     val isFinished: Boolean = false,
     val statusMessage: String? = null,
-    val showControls: Boolean = true
+    val showControls: Boolean = true,
+    val resetGeneration: Int = 0
 )
 
 class PrompterViewModel(
@@ -53,6 +55,7 @@ class PrompterViewModel(
     private var playbackJob: Job? = null
     private var timerJob: Job? = null
     private var countdownJob: Job? = null
+    private var finishStopJob: Job? = null
 
     private val _uiState = MutableStateFlow(PrompterUiState())
     val uiState: StateFlow<PrompterUiState> = _uiState.asStateFlow()
@@ -108,11 +111,12 @@ class PrompterViewModel(
             resetSession()
         }
 
-        val shouldCountdown = _uiState.value.currentWordIndex < 0 && state.settings.countdownSeconds > 0
+        val currentState = _uiState.value
+        val shouldCountdown = currentState.currentWordIndex < 0 && currentState.settings.countdownSeconds > 0
         if (shouldCountdown) {
             countdownJob?.cancel()
             countdownJob = viewModelScope.launch {
-                for (sec in state.settings.countdownSeconds downTo 1) {
+                for (sec in currentState.settings.countdownSeconds downTo 1) {
                     _uiState.update { it.copy(countdownRemaining = sec, showControls = false) }
                     delay(1_000L)
                 }
@@ -127,6 +131,8 @@ class PrompterViewModel(
     fun pausePlayback() {
         countdownJob?.cancel()
         countdownJob = null
+        finishStopJob?.cancel()
+        finishStopJob = null
         playbackJob?.cancel()
         playbackJob = null
         timerJob?.cancel()
@@ -151,7 +157,8 @@ class PrompterViewModel(
                 elapsedSeconds = 0,
                 isFinished = false,
                 statusMessage = null,
-                showControls = true
+                showControls = true,
+                resetGeneration = it.resetGeneration + 1
             )
         }
     }
@@ -161,6 +168,8 @@ class PrompterViewModel(
         viewModelScope.launch {
             settingsRepository.updateTrackingMode(mode)
             if (wasRunning) {
+                finishStopJob?.cancel()
+                finishStopJob = null
                 playbackJob?.cancel()
                 playbackJob = null
                 timerJob?.cancel()
@@ -179,6 +188,20 @@ class PrompterViewModel(
                 progressFraction = update.progressFraction,
                 isFinished = update.isFinished
             )
+        }
+    }
+
+    fun onTimedScrollSync(wordIndex: Int, progressFraction: Float, reachedEnd: Boolean) {
+        val update = aligner.jumpToWord(wordIndex)
+        _uiState.update {
+            it.copy(
+                currentWordIndex = update.currentWordIndex,
+                progressFraction = progressFraction.coerceIn(0f, 1f),
+                isFinished = reachedEnd || update.isFinished
+            )
+        }
+        if (reachedEnd) {
+            pausePlayback()
         }
     }
 
@@ -226,7 +249,7 @@ class PrompterViewModel(
     }
 
     fun refreshAiAvailability() {
-        viewModelScope.launch { speechEngineManager.refreshAvailability() }
+        viewModelScope.launch { speechEngineManager.refreshAvailability(force = true) }
     }
 
     private fun launchActiveMode(modeOverride: TrackingMode? = null) {
@@ -242,7 +265,10 @@ class PrompterViewModel(
         playbackJob?.cancel()
         playbackJob = when (mode) {
             TrackingMode.VOICE_AI -> launchVoiceTracking()
-            TrackingMode.TIMED_SCROLL -> launchTimedScroll()
+            TrackingMode.TIMED_SCROLL -> {
+                _uiState.update { it.copy(activeEngineKind = null, audioLevel = 0f) }
+                null
+            }
         }
     }
 
@@ -294,42 +320,7 @@ class PrompterViewModel(
         }
     }
 
-    private fun launchTimedScroll(): Job = viewModelScope.launch {
-        _uiState.update { it.copy(activeEngineKind = null, audioLevel = 0f) }
-        while (isActive) {
-            val currentIdx = _uiState.value.currentWordIndex
-            val lastIdx = aligner.wordTokens.lastIndex
-            if (lastIdx < 0 || currentIdx >= lastIdx) {
-                _uiState.update { it.copy(isFinished = true) }
-                pausePlayback()
-                break
-            }
-
-            val nextIdx = (currentIdx + 1).coerceAtMost(lastIdx)
-            val update = aligner.jumpToWord(nextIdx)
-            applyAlignmentUpdate(update)
-
-            if (update.isFinished) {
-                pausePlayback()
-                break
-            }
-
-            val wpm = _uiState.value.settings.scrollWpm.coerceIn(
-                PrompterSettings.MIN_WPM,
-                PrompterSettings.MAX_WPM
-            )
-            val baseIntervalMs = (60_000L / wpm).coerceAtLeast(180L)
-            val currentRaw = aligner.wordTokens.getOrNull(nextIdx)?.rawText.orEmpty()
-            val punctuationPauseMs = when {
-                currentRaw.endsWith(".") || currentRaw.endsWith("!") || currentRaw.endsWith("?") -> 220L
-                currentRaw.endsWith(",") || currentRaw.endsWith(";") -> 100L
-                else -> 0L
-            }
-            delay(baseIntervalMs + punctuationPauseMs)
-        }
-    }
-
-    private fun applyAlignmentUpdate(update: com.brightcue.teleprompter.speech.alignment.AlignmentUpdate) {
+    private fun applyAlignmentUpdate(update: AlignmentUpdate) {
         if (!update.matched && _uiState.value.currentWordIndex == update.currentWordIndex) return
         _uiState.update {
             it.copy(
@@ -338,11 +329,20 @@ class PrompterViewModel(
                 isFinished = update.isFinished
             )
         }
+        if (update.isFinished && finishStopJob == null) {
+            finishStopJob = viewModelScope.launch {
+                delay(650L)
+                if (_uiState.value.isRunning && _uiState.value.isFinished) {
+                    pausePlayback()
+                }
+            }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
         countdownJob?.cancel()
+        finishStopJob?.cancel()
         playbackJob?.cancel()
         timerJob?.cancel()
     }

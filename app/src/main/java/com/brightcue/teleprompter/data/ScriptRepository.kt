@@ -2,10 +2,13 @@ package com.brightcue.teleprompter.data
 
 import android.content.Context
 import com.brightcue.teleprompter.data.model.Script
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -15,6 +18,8 @@ import java.io.File
 import java.util.UUID
 
 class ScriptRepository(private val context: Context) {
+
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val json = Json {
         prettyPrint = true
@@ -53,6 +58,12 @@ class ScriptRepository(private val context: Context) {
         }
         val sorted = current.sortedByDescending { it.updatedAtEpochMs }
         persistLocked(sorted)
+    }
+
+    fun saveScriptAsync(script: Script) {
+        repoScope.launch {
+            saveScript(script)
+        }
     }
 
     suspend fun duplicateScript(id: String): Script? = mutex.withLock {

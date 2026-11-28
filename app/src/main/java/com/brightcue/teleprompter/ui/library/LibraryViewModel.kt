@@ -97,7 +97,7 @@ class LibraryViewModel(
 
     fun refreshAiStatus() {
         viewModelScope.launch {
-            speechEngineManager.refreshAvailability()
+            speechEngineManager.refreshAvailability(force = true)
         }
     }
 

@@ -19,6 +19,7 @@ object ScriptTokenizer {
 
     private val tokenRegex = Regex("\\[[A-Z][A-Z0-9_\\s-]*\\]|\\S+")
     private val cueRegex = Regex("^\\[[A-Z][A-Z0-9_\\s-]*\\]$")
+    private val subWordSeparatorRegex = Regex("[^-–—/]+")
 
     private val numberWords = mapOf(
         "0" to "zero",
@@ -41,7 +42,15 @@ object ScriptTokenizer {
         "17" to "seventeen",
         "18" to "eighteen",
         "19" to "nineteen",
-        "20" to "twenty"
+        "20" to "twenty",
+        "30" to "thirty",
+        "40" to "forty",
+        "50" to "fifty",
+        "60" to "sixty",
+        "70" to "seventy",
+        "80" to "eighty",
+        "90" to "ninety",
+        "100" to "hundred"
     )
 
     fun tokenize(text: String): List<ScriptToken> {
@@ -67,17 +76,20 @@ object ScriptTokenizer {
                     kind = TokenKind.CUE
                 )
             } else {
-                val normalized = normalizeWord(raw)
-                if (normalized.isNotEmpty()) {
-                    result += ScriptToken(
-                        index = tokenIndex++,
-                        wordIndex = wordIndex++,
-                        rawText = raw,
-                        normalized = normalized,
-                        startChar = start,
-                        endChar = end,
-                        kind = TokenKind.WORD
-                    )
+                for (sub in subWordSeparatorRegex.findAll(raw)) {
+                    val subRaw = sub.value
+                    val normalized = normalizeWord(subRaw)
+                    if (normalized.isNotEmpty()) {
+                        result += ScriptToken(
+                            index = tokenIndex++,
+                            wordIndex = wordIndex++,
+                            rawText = subRaw,
+                            normalized = normalized,
+                            startChar = start + sub.range.first,
+                            endChar = start + sub.range.last + 1,
+                            kind = TokenKind.WORD
+                        )
+                    }
                 }
             }
         }
@@ -87,7 +99,7 @@ object ScriptTokenizer {
     fun tokenizeSpokenText(text: String): List<String> {
         if (text.isBlank()) return emptyList()
         return text
-            .split(Regex("\\s+"))
+            .split(Regex("[\\s\\-–—/]+"))
             .map { normalizeWord(it) }
             .filter { it.isNotEmpty() }
     }

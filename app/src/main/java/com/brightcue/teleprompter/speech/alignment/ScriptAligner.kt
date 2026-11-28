@@ -13,7 +13,8 @@ data class AlignmentUpdate(
 
 /**
  * Stateful, fuzzy sliding-window aligner that maps live ASR transcripts (partial and final)
- * onto tokenized script words while ignoring cues like [PAUSE] and holding steady during ad-libs.
+ * onto tokenized script words while ignoring cues like [PAUSE], filtering verbal fillers,
+ * and holding steady during ad-libs.
  */
 class ScriptAligner(scriptBody: String) {
 
@@ -64,6 +65,7 @@ class ScriptAligner(scriptBody: String) {
         }
 
         val spoken = ScriptTokenizer.tokenizeSpokenText(text)
+            .filterNot { it in FILLER_WORDS }
         if (spoken.isEmpty()) {
             return AlignmentUpdate(currentWordIndex, matched = false, progressFraction, isFinished)
         }
@@ -77,22 +79,74 @@ class ScriptAligner(scriptBody: String) {
             return AlignmentUpdate(currentWordIndex, matched = false, progressFraction, isFinished)
         }
 
-        val maxN = min(4, spoken.size)
+        var bestEndIndex = findBestMatchEnd(
+            spoken = spoken,
+            spokenEndExclusive = spoken.size,
+            anchor = anchor,
+            searchStart = searchStart,
+            searchEnd = searchEnd,
+            minN = 1
+        )
+
+        // Fallback: tolerate 1 trailing misheard ASR word if a strong 2+ word match ends right before it
+        if (bestEndIndex < 0 && spoken.size >= 3) {
+            bestEndIndex = findBestMatchEnd(
+                spoken = spoken,
+                spokenEndExclusive = spoken.size - 1,
+                anchor = anchor,
+                searchStart = searchStart,
+                searchEnd = searchEnd,
+                minN = 2
+            )
+        }
+
+        val matched = bestEndIndex > currentWordIndex
+        if (matched) {
+            currentWordIndex = bestEndIndex
+        }
+        if (isFinal) {
+            confirmedWordIndex = max(confirmedWordIndex, currentWordIndex)
+        }
+
+        return AlignmentUpdate(
+            currentWordIndex = currentWordIndex,
+            matched = matched,
+            progressFraction = progressFraction,
+            isFinished = isFinished
+        )
+    }
+
+    private fun findBestMatchEnd(
+        spoken: List<String>,
+        spokenEndExclusive: Int,
+        anchor: Int,
+        searchStart: Int,
+        searchEnd: Int,
+        minN: Int
+    ): Int {
+        val maxN = min(4, spokenEndExclusive)
+        if (maxN < minN) return -1
+
         var bestEndIndex = -1
-        var bestMatchedWords = 0
         var bestScore = Int.MIN_VALUE
 
         for (endIdx in searchStart..searchEnd) {
             val step = endIdx - anchor
-            // Do not allow matching the exact current word unless we haven't started yet
             if (step <= 0) continue
 
-            for (n in maxN downTo 1) {
-                if (endIdx - n + 1 < 0) continue
-                // Guard: if we jump forward 4+ words, require at least a bigram match
-                if (step > SINGLE_WORD_MAX_STEP && n < 2) continue
+            val requiredMinN = max(
+                minN,
+                when {
+                    step <= SINGLE_WORD_MAX_STEP -> 1
+                    step <= BIGRAM_MAX_STEP -> 2
+                    else -> 3
+                }
+            )
 
-                val spokenStart = spoken.size - n
+            for (n in maxN downTo requiredMinN) {
+                if (endIdx - n + 1 < 0) continue
+
+                val spokenStart = spokenEndExclusive - n
                 val scriptStart = endIdx - n + 1
                 var allMatched = true
                 var totalSimilarity = 0
@@ -110,32 +164,16 @@ class ScriptAligner(scriptBody: String) {
                 }
 
                 if (allMatched) {
-                    // Prefer multi-word matches and closer forward steps to avoid false skips
                     val score = (n * 100) + totalSimilarity - (step * 4)
                     if (score > bestScore) {
                         bestScore = score
-                        bestMatchedWords = n
                         bestEndIndex = endIdx
                     }
                     break
                 }
             }
         }
-
-        val matched = bestEndIndex > currentWordIndex && bestMatchedWords > 0
-        if (matched) {
-            currentWordIndex = bestEndIndex
-        }
-        if (isFinal) {
-            confirmedWordIndex = max(confirmedWordIndex, currentWordIndex)
-        }
-
-        return AlignmentUpdate(
-            currentWordIndex = currentWordIndex,
-            matched = matched,
-            progressFraction = progressFraction,
-            isFinished = isFinished
-        )
+        return bestEndIndex
     }
 
     private fun wordSimilarity(spoken: String, target: String): Int {
@@ -177,6 +215,8 @@ class ScriptAligner(scriptBody: String) {
 
     companion object {
         private const val SINGLE_WORD_MAX_STEP = 3
-        private const val MAX_LOOKAHEAD_WORDS = 18
+        private const val BIGRAM_MAX_STEP = 12
+        private const val MAX_LOOKAHEAD_WORDS = 24
+        private val FILLER_WORDS = setOf("um", "uh", "uhh", "umm", "er", "ah")
     }
 }

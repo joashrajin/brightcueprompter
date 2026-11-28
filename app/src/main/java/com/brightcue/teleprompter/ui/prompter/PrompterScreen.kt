@@ -7,7 +7,6 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -15,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -62,18 +61,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -86,6 +88,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.brightcue.teleprompter.data.ScriptRepository
@@ -100,7 +104,6 @@ import com.brightcue.teleprompter.speech.engine.SpeechEngineKind
 import com.brightcue.teleprompter.speech.engine.SpeechEngineManager
 import com.brightcue.teleprompter.ui.theme.BrightCueTheme
 import com.brightcue.teleprompter.ui.theme.CueGold
-import com.brightcue.teleprompter.ui.theme.CueGoldBorder
 import com.brightcue.teleprompter.ui.theme.CueGoldDim
 import com.brightcue.teleprompter.ui.theme.HairlineBorder
 import com.brightcue.teleprompter.ui.theme.HairlineBorderStrong
@@ -113,7 +116,9 @@ import com.brightcue.teleprompter.ui.theme.SpokenSlate
 import com.brightcue.teleprompter.ui.theme.WarmIvory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -134,9 +139,15 @@ fun PrompterScreen(
     )
     val state by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showSettingsSheet by remember { mutableStateOf(false) }
+
+    // Pause active microphone/scroll when backgrounding or leaving the screen
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        vm.pausePlayback()
+    }
 
     // Keep screen awake while on the teleprompter stage
     DisposableEffect(context) {
@@ -173,15 +184,16 @@ fun PrompterScreen(
         vm.clearStatusMessage()
     }
 
-    // Auto-hide floating HUD 3s after playback starts
-    LaunchedEffect(state.isRunning, state.showControls) {
-        if (state.isRunning && state.showControls) {
+    // Auto-hide floating HUD 3s after playback starts (when settings sheet isn't open)
+    LaunchedEffect(state.isRunning, state.showControls, showSettingsSheet) {
+        if (state.isRunning && state.showControls && !showSettingsSheet) {
             delay(3_000L)
             vm.setControlsVisible(false)
         }
     }
 
     fun handlePlayPause() {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (state.isRunning || state.countdownRemaining != null) {
             vm.pausePlayback()
             return
@@ -210,8 +222,12 @@ fun PrompterScreen(
         },
         onToggleControls = vm::toggleControlsVisibility,
         onPlayPause = ::handlePlayPause,
-        onReset = vm::resetSession,
+        onReset = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            vm.resetSession()
+        },
         onSwitchMode = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             val next = if (state.settings.trackingMode == TrackingMode.VOICE_AI) {
                 TrackingMode.TIMED_SCROLL
             } else {
@@ -232,7 +248,8 @@ fun PrompterScreen(
         },
         onToggleMirror = vm::toggleMirror,
         onOpenSettings = { showSettingsSheet = true },
-        onManualWordAnchor = vm::onManualWordAnchor
+        onManualWordAnchor = vm::onManualWordAnchor,
+        onTimedScrollSync = vm::onTimedScrollSync
     )
 
     if (showSettingsSheet) {
@@ -265,11 +282,20 @@ fun PrompterScreenContent(
     onSwitchMode: () -> Unit,
     onToggleMirror: () -> Unit,
     onOpenSettings: () -> Unit,
-    onManualWordAnchor: (Int) -> Unit
+    onManualWordAnchor: (Int) -> Unit,
+    onTimedScrollSync: (wordIndex: Int, progressFraction: Float, reachedEnd: Boolean) -> Unit
 ) {
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    // Track ONLY genuine touch drags via DragInteraction so programmatic scroll never triggers re-anchor
+    var isUserDragging by remember { mutableStateOf(false) }
+    var pendingManualReanchor by remember { mutableStateOf(false) }
+
+    val lineHeightPx = with(density) {
+        (state.settings.fontSizeSp * state.settings.lineHeightMultiplier).sp.toPx()
+    }
 
     val styledScript = remember(
         state.scriptBody,
@@ -285,55 +311,231 @@ fun PrompterScreenContent(
         )
     }
 
-    // Smooth auto-scroll to keep the active word line centered inside the eye-line band
-    LaunchedEffect(state.currentWordIndex, textLayoutResult) {
-        val layout = textLayoutResult ?: return@LaunchedEffect
-        if (scrollState.isScrollInProgress) return@LaunchedEffect
+    val latestLayout by rememberUpdatedState(textLayoutResult)
+    val latestStyledScript by rememberUpdatedState(styledScript)
+    val latestLineHeightPx by rememberUpdatedState(lineHeightPx)
+    val latestWpm by rememberUpdatedState(state.settings.scrollWpm)
+    val latestWordCount by rememberUpdatedState(state.wordCount)
+    val latestDragging by rememberUpdatedState(isUserDragging)
+    val latestPendingReanchor by rememberUpdatedState(pendingManualReanchor)
+    val latestManualAnchor by rememberUpdatedState(onManualWordAnchor)
+    val latestTimedSync by rememberUpdatedState(onTimedScrollSync)
 
-        if (state.currentWordIndex < 0) {
-            if (scrollState.value != 0) {
-                scrollState.animateScrollTo(0, animationSpec = tween(360, easing = FastOutSlowInEasing))
+    LaunchedEffect(scrollState) {
+        scrollState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    isUserDragging = true
+                    pendingManualReanchor = true
+                }
+
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    isUserDragging = false
+                }
             }
-            return@LaunchedEffect
-        }
-
-        val renderedOffset = styledScript.wordRenderedStartOffsets.getOrNull(state.currentWordIndex)
-            ?: return@LaunchedEffect
-        val safeOffset = renderedOffset.coerceIn(0, (styledScript.annotatedText.length - 1).coerceAtLeast(0))
-        val line = layout.getLineForOffset(safeOffset)
-        val lineCenterY = (layout.getLineTop(line) + layout.getLineBottom(line)) / 2f
-        val targetScrollY = lineCenterY.roundToInt().coerceIn(0, scrollState.maxValue)
-
-        if (kotlin.math.abs(scrollState.value - targetScrollY) > 4) {
-            scrollState.animateScrollTo(
-                value = targetScrollY,
-                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
-            )
         }
     }
 
-    // Manual drag-to-reposition: snap script word anchor to whatever line sits on the eye-line
+    // Snap anchor only after a real touch drag + optional fling settles
     LaunchedEffect(scrollState) {
-        var wasDragging = false
-        snapshotFlow { scrollState.isScrollInProgress }
+        snapshotFlow { isUserDragging || scrollState.isScrollInProgress }
             .distinctUntilChanged()
-            .collect { dragging ->
-                if (wasDragging && !dragging) {
-                    val layout = textLayoutResult
-                    if (layout != null && styledScript.wordRenderedStartOffsets.isNotEmpty()) {
-                        val centerX = layout.size.width / 2f
-                        val offset = layout.getOffsetForPosition(
-                            Offset(centerX, scrollState.value.toFloat().coerceAtLeast(0f))
-                        )
-                        val anchoredWordIdx = findWordIndexAtRenderedOffset(
-                            wordOffsets = styledScript.wordRenderedStartOffsets,
-                            offset = offset
-                        )
-                        onManualWordAnchor(anchoredWordIdx)
+            .collect { moving ->
+                if (!moving && pendingManualReanchor) {
+                    val layout = latestLayout
+                    val offsets = latestStyledScript.wordRenderedStartOffsets
+                    if (layout != null && offsets.isNotEmpty()) {
+                        val anchoredWord = if (scrollState.value <= 2) {
+                            -1
+                        } else {
+                            val eyeLineTextY = (scrollState.value + latestLineHeightPx / 2f).coerceAtLeast(0f)
+                            val line = layout.getLineForVerticalPosition(eyeLineTextY)
+                            val lineStart = layout.getLineStart(line)
+                            PrompterScrollMath.findFirstWordAtOrAfterOffset(offsets, lineStart)
+                        }
+                        latestManualAnchor(anchoredWord)
                     }
+                    pendingManualReanchor = false
                 }
-                wasDragging = dragging
             }
+    }
+
+    // Continuous 60/120fps pixel-smooth Timed Scroll driver
+    LaunchedEffect(state.isRunning, state.settings.trackingMode) {
+        if (!state.isRunning || state.settings.trackingMode != TrackingMode.TIMED_SCROLL) {
+            return@LaunchedEffect
+        }
+
+        var scrollPosFloat = scrollState.value.toFloat()
+        var lastFrameNanos = 0L
+        var lastSyncedWord = -2
+        var lastSyncTimeMs = 0L
+
+        while (isActive) {
+            val frameNanos = withFrameNanos { it }
+            if (lastFrameNanos == 0L) {
+                lastFrameNanos = frameNanos
+                scrollPosFloat = scrollState.value.toFloat()
+                continue
+            }
+            val dt = ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastFrameNanos = frameNanos
+
+            if (latestDragging || latestPendingReanchor) {
+                scrollPosFloat = scrollState.value.toFloat()
+                continue
+            }
+
+            val layout = latestLayout ?: continue
+            val offsets = latestStyledScript.wordRenderedStartOffsets
+            if (offsets.isEmpty() || layout.lineCount == 0) continue
+
+            val maxScrollPx = scrollState.maxValue.toFloat()
+            val lastLine = (layout.lineCount - 1).coerceAtLeast(0)
+            val endScrollPx = PrompterScrollMath.scrollTargetForLine(
+                lineTop = layout.getLineTop(lastLine),
+                lineBottom = layout.getLineBottom(lastLine),
+                lineHeightPx = latestLineHeightPx,
+                maxScrollPx = maxScrollPx
+            )
+
+            val eyeLineTextY = (scrollPosFloat + latestLineHeightPx / 2f).coerceAtLeast(0f)
+            val currentLine = layout.getLineForVerticalPosition(eyeLineTextY)
+            val lineStart = layout.getLineStart(currentLine)
+            val lineEnd = layout.getLineEnd(currentLine, visibleEnd = true)
+
+            val onCueLine = latestStyledScript.cueRenderedOffsets.any { it in lineStart..lineEnd }
+            val pxPerSec = PrompterScrollMath.timedPixelsPerSecond(
+                totalTextHeightPx = layout.size.height.toFloat(),
+                lineHeightPx = latestLineHeightPx,
+                wordCount = latestWordCount,
+                wpm = latestWpm,
+                onCueLine = onCueLine
+            )
+
+            scrollPosFloat = (scrollPosFloat + pxPerSec * dt).coerceIn(0f, endScrollPx.coerceAtLeast(0f))
+            val rounded = scrollPosFloat.roundToInt().coerceIn(0, scrollState.maxValue)
+            if (rounded != scrollState.value) {
+                scrollState.scrollTo(rounded)
+            }
+
+            val reachedEnd = endScrollPx > 0f && scrollPosFloat >= endScrollPx - 1f
+            val firstWord = PrompterScrollMath.findFirstWordAtOrAfterOffset(offsets, lineStart)
+            val lastWord = PrompterScrollMath.findWordIndexAtOffset(
+                offsets,
+                (lineEnd - 1).coerceAtLeast(lineStart)
+            )
+            val lineTop = layout.getLineTop(currentLine)
+            val lineBottom = layout.getLineBottom(currentLine)
+            val lineSpan = (lineBottom - lineTop).coerceAtLeast(1f)
+            val lineFrac = ((eyeLineTextY - lineTop) / lineSpan).coerceIn(0f, 1f)
+            val interpolatedWord = if (reachedEnd) {
+                offsets.lastIndex
+            } else {
+                val loWord = firstWord.coerceIn(0, offsets.lastIndex)
+                val hiWord = lastWord.coerceIn(loWord, offsets.lastIndex)
+                (loWord + ((hiWord - loWord) * lineFrac).roundToInt()).coerceIn(0, offsets.lastIndex)
+            }
+
+            val progress = if (endScrollPx > 0f) {
+                (scrollPosFloat / endScrollPx).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+
+            val nowMs = frameNanos / 1_000_000L
+            if (reachedEnd || (interpolatedWord != lastSyncedWord && nowMs - lastSyncTimeMs >= 90L)) {
+                lastSyncedWord = interpolatedWord
+                lastSyncTimeMs = nowMs
+                latestTimedSync(interpolatedWord, progress, reachedEnd)
+                if (reachedEnd) break
+            }
+        }
+    }
+
+    // Critically-damped smooth auto-scroll chaser for Voice AI, Reset, and typography changes
+    LaunchedEffect(
+        state.currentWordIndex,
+        state.resetGeneration,
+        textLayoutResult,
+        state.settings.fontSizeSp,
+        state.settings.lineHeightMultiplier,
+        state.settings.horizontalMarginDp,
+        state.settings.eyeLineFraction,
+        isUserDragging,
+        pendingManualReanchor,
+        state.isRunning,
+        state.settings.trackingMode
+    ) {
+        if (isUserDragging || pendingManualReanchor) return@LaunchedEffect
+        if (state.isRunning && state.settings.trackingMode == TrackingMode.TIMED_SCROLL) {
+            return@LaunchedEffect
+        }
+        val layout = textLayoutResult ?: return@LaunchedEffect
+
+        val targetY: Float = if (state.currentWordIndex < 0 || styledScript.wordRenderedStartOffsets.isEmpty()) {
+            0f
+        } else {
+            val idx = state.currentWordIndex.coerceIn(0, styledScript.wordRenderedStartOffsets.lastIndex)
+            val renderedOffset = styledScript.wordRenderedStartOffsets[idx]
+                .coerceIn(0, (styledScript.annotatedText.length - 1).coerceAtLeast(0))
+            val line = layout.getLineForOffset(renderedOffset)
+            val maxScroll = scrollState.maxValue.toFloat()
+            val currentLineTarget = PrompterScrollMath.scrollTargetForLine(
+                lineTop = layout.getLineTop(line),
+                lineBottom = layout.getLineBottom(line),
+                lineHeightPx = lineHeightPx,
+                maxScrollPx = maxScroll
+            )
+            if (line + 1 < layout.lineCount) {
+                val nextLineTarget = PrompterScrollMath.scrollTargetForLine(
+                    lineTop = layout.getLineTop(line + 1),
+                    lineBottom = layout.getLineBottom(line + 1),
+                    lineHeightPx = lineHeightPx,
+                    maxScrollPx = maxScroll
+                )
+                val lineStart = layout.getLineStart(line)
+                val lineEnd = layout.getLineEnd(line, visibleEnd = true)
+                val firstWord = PrompterScrollMath.findFirstWordAtOrAfterOffset(
+                    styledScript.wordRenderedStartOffsets,
+                    lineStart
+                )
+                val lastWord = PrompterScrollMath.findWordIndexAtOffset(
+                    styledScript.wordRenderedStartOffsets,
+                    (lineEnd - 1).coerceAtLeast(lineStart)
+                )
+                PrompterScrollMath.blendSubLineTarget(
+                    currentLineTarget = currentLineTarget,
+                    nextLineTarget = nextLineTarget,
+                    wordIndex = idx,
+                    firstWordOnLine = firstWord,
+                    lastWordOnLine = lastWord
+                )
+            } else {
+                currentLineTarget
+            }
+        }
+
+        var pos = scrollState.value.toFloat()
+        var lastNanos = 0L
+        while (isActive && abs(targetY - pos) >= 0.75f) {
+            val now = withFrameNanos { it }
+            if (lastNanos == 0L) {
+                lastNanos = now
+                continue
+            }
+            val dt = (now - lastNanos) / 1_000_000_000f
+            lastNanos = now
+            pos = PrompterScrollMath.dampedStep(pos, targetY, dt)
+            val rounded = pos.roundToInt().coerceIn(0, scrollState.maxValue)
+            if (rounded != scrollState.value) {
+                scrollState.scrollTo(rounded)
+            }
+        }
+        val finalRounded = targetY.roundToInt().coerceIn(0, scrollState.maxValue)
+        if (finalRounded != scrollState.value) {
+            scrollState.scrollTo(finalRounded)
+        }
     }
 
     Scaffold(
@@ -360,11 +562,14 @@ fun PrompterScreenContent(
         ) {
             val viewportHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
             val eyeLineY = viewportHeightPx * state.settings.eyeLineFraction
-            val bandHeightPx = with(density) {
-                (state.settings.fontSizeSp * state.settings.lineHeightMultiplier * 1.30f).sp.toPx()
-            }
-            val topSpacerDp = with(density) { eyeLineY.toDp() }
-            val bottomSpacerDp = with(density) { (viewportHeightPx * 0.72f).toDp() }
+            val bandHeightPx = (lineHeightPx * 1.30f).coerceAtLeast(1f)
+
+            // Align line 0's vertical center directly onto eyeLineY at scroll = 0
+            val topSpacerPx = (eyeLineY - lineHeightPx / 2f).coerceAtLeast(0f)
+            val bottomSpacerPx = (viewportHeightPx - eyeLineY + lineHeightPx)
+                .coerceAtLeast(viewportHeightPx * 0.6f)
+            val topSpacerDp = with(density) { topSpacerPx.toDp() }
+            val bottomSpacerDp = with(density) { bottomSpacerPx.toDp() }
 
             // Subtle Focus-Zone Reading Guide behind text
             Box(
@@ -392,7 +597,8 @@ fun PrompterScreenContent(
                         fontFamily = if (state.settings.useSerifFont) FontFamily.Serif else FontFamily.SansSerif,
                         fontSize = state.settings.fontSizeSp.sp,
                         lineHeight = (state.settings.fontSizeSp * state.settings.lineHeightMultiplier).sp,
-                        fontWeight = FontWeight.Normal,
+                        // Constant Medium weight prevents line-wrap reflow when words highlight
+                        fontWeight = FontWeight.Medium,
                         color = WarmIvory
                     ),
                     onTextLayout = { textLayoutResult = it },
@@ -405,7 +611,7 @@ fun PrompterScreenContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .offset { IntOffset(0, (eyeLineY - with(density) { 6.dp.toPx() }).roundToInt()) }
+                    .offset { IntOffset(0, (eyeLineY - with(density) { 1.25.dp.toPx() }).roundToInt()) }
                     .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -453,7 +659,7 @@ fun PrompterScreenContent(
             // Top progress hairline
             val animatedProgress by animateFloatAsState(
                 targetValue = state.progressFraction,
-                animationSpec = tween(250),
+                animationSpec = tween(180),
                 label = "progress"
             )
             Box(
@@ -706,7 +912,7 @@ private fun PrompterControlDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            IconButton(onClick = onReset) {
+            androidx.compose.material3.IconButton(onClick = onReset) {
                 Icon(
                     imageVector = Icons.Rounded.Replay,
                     contentDescription = "Reset to start",
@@ -759,7 +965,7 @@ private fun PrompterControlDock(
                 }
             }
 
-            IconButton(onClick = onToggleMirror) {
+            androidx.compose.material3.IconButton(onClick = onToggleMirror) {
                 Icon(
                     imageVector = Icons.Rounded.Flip,
                     contentDescription = "Toggle mirror",
@@ -767,7 +973,7 @@ private fun PrompterControlDock(
                 )
             }
 
-            IconButton(onClick = onOpenSettings) {
+            androidx.compose.material3.IconButton(onClick = onOpenSettings) {
                 Icon(
                     imageVector = Icons.Rounded.Tune,
                     contentDescription = "Stage settings",
@@ -780,7 +986,8 @@ private fun PrompterControlDock(
 
 private data class StyledScriptResult(
     val annotatedText: AnnotatedString,
-    val wordRenderedStartOffsets: IntArray
+    val wordRenderedStartOffsets: IntArray,
+    val cueRenderedOffsets: IntArray
 )
 
 private fun buildStyledScript(
@@ -791,16 +998,26 @@ private fun buildStyledScript(
 ): StyledScriptResult {
     val wordCount = tokens.count { it.kind == TokenKind.WORD }
     val offsets = IntArray(wordCount)
+    val cueOffsets = mutableListOf<Int>()
     var cursor = 0
 
     val annotated = buildAnnotatedString {
         for (token in tokens) {
             if (token.startChar > cursor) {
-                append(body.substring(cursor, token.startChar))
+                val gap = body.substring(cursor, token.startChar)
+                val gapColor = if (currentWordIndex >= 0 && token.wordIndex in 0 until currentWordIndex) {
+                    SpokenSlate
+                } else {
+                    WarmIvory
+                }
+                pushStyle(SpanStyle(color = gapColor))
+                append(gap)
+                pop()
             }
 
             when (token.kind) {
                 TokenKind.CUE -> {
+                    cueOffsets += length
                     val cueDisplay = " · ${token.normalized} · "
                     pushStyle(
                         SpanStyle(
@@ -820,6 +1037,7 @@ private fun buildStyledScript(
                     if (token.wordIndex in offsets.indices) {
                         offsets[token.wordIndex] = startInRendered
                     }
+                    // Never change fontWeight here so active word highlight never triggers line-wrap reflow
                     val style = when {
                         currentWordIndex >= 0 && token.wordIndex < currentWordIndex -> {
                             SpanStyle(color = SpokenSlate)
@@ -828,8 +1046,7 @@ private fun buildStyledScript(
                         token.wordIndex == currentWordIndex -> {
                             SpanStyle(
                                 color = WarmIvory,
-                                background = CueGoldDim,
-                                fontWeight = FontWeight.SemiBold
+                                background = CueGoldDim
                             )
                         }
 
@@ -851,25 +1068,9 @@ private fun buildStyledScript(
 
     return StyledScriptResult(
         annotatedText = annotated,
-        wordRenderedStartOffsets = offsets
+        wordRenderedStartOffsets = offsets,
+        cueRenderedOffsets = cueOffsets.toIntArray()
     )
-}
-
-private fun findWordIndexAtRenderedOffset(wordOffsets: IntArray, offset: Int): Int {
-    if (wordOffsets.isEmpty()) return -1
-    var lo = 0
-    var hi = wordOffsets.lastIndex
-    var best = 0
-    while (lo <= hi) {
-        val mid = (lo + hi) ushr 1
-        if (wordOffsets[mid] <= offset) {
-            best = mid
-            lo = mid + 1
-        } else {
-            hi = mid - 1
-        }
-    }
-    return best
 }
 
 private fun formatElapsed(totalSeconds: Int): String {
@@ -908,7 +1109,8 @@ private fun PrompterScreenPreview() {
             onSwitchMode = {},
             onToggleMirror = {},
             onOpenSettings = {},
-            onManualWordAnchor = {}
+            onManualWordAnchor = {},
+            onTimedScrollSync = { _, _, _ -> }
         )
     }
 }

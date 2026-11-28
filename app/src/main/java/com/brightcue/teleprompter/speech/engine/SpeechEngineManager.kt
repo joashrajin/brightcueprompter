@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -51,8 +53,8 @@ class SpeechEngineManager(private val context: Context) {
         }
     }
 
-    suspend fun refreshAvailability() {
-        if (_availability.value is EngineAvailability.Downloading) return
+    suspend fun refreshAvailability(force: Boolean = false) {
+        if (!force && _availability.value is EngineAvailability.Downloading) return
         _availability.value = EngineAvailability.Checking
 
         val advancedStatus = checkMlKitStatus(SpeechRecognizerOptions.Mode.MODE_ADVANCED)
@@ -134,15 +136,15 @@ class SpeechEngineManager(private val context: Context) {
                         }
 
                         is DownloadStatus.DownloadFailed -> {
-                            refreshAvailability()
+                            // Finally block will force-refresh availability out of Downloading state
                         }
                     }
                 }
             } catch (_: Throwable) {
-                refreshAvailability()
+                // Handled in finally via forced refresh
             } finally {
                 runCatching { client?.close() }
-                refreshAvailability()
+                refreshAvailability(force = true)
             }
         }
     }
@@ -256,87 +258,111 @@ class SpeechEngineManager(private val context: Context) {
     }
 
     private fun listenWithMlKit(mode: Int, kind: SpeechEngineKind): Flow<Any> = flow {
-        var client: MlKitSpeechRecognizer? = null
-        var micSource: AudioSource? = null
-        var emittedListening = false
+        var rapidCompletions = 0
 
-        try {
-            client = createMlKitClient(mode)
-            runCatching { client.warmup() }
-            micSource = AudioSource.fromMic()
-            val request = speechRecognizerRequest {
-                audioSource = micSource
-                recognitionOptions {
-                    enableWordTiming = true
+        while (currentCoroutineContext().isActive) {
+            var client: MlKitSpeechRecognizer? = null
+            var micSource: AudioSource? = null
+            var emittedListening = false
+            val sessionStartMs = System.currentTimeMillis()
+            var shouldContinueSession = false
+
+            try {
+                client = createMlKitClient(mode)
+                runCatching { client.warmup() }
+                micSource = AudioSource.fromMic()
+                val request = speechRecognizerRequest {
+                    audioSource = micSource
+                    recognitionOptions {
+                        enableWordTiming = true
+                    }
                 }
-            }
 
-            emit(SpeechEvent.Listening(kind))
-            emittedListening = true
+                emit(SpeechEvent.Listening(kind))
+                emittedListening = true
 
-            var fellBack = false
-            client.startRecognition(request).collect { response ->
-                when (response) {
-                    is SpeechRecognizerResponse.PartialTextResponse -> {
-                        if (response.text.isNotBlank()) {
-                            emit(SpeechEvent.PartialTranscript(response.text))
+                client.startRecognition(request).collect { response ->
+                    when (response) {
+                        is SpeechRecognizerResponse.PartialTextResponse -> {
+                            if (response.text.isNotBlank()) {
+                                rapidCompletions = 0
+                                emit(SpeechEvent.PartialTranscript(response.text))
+                            }
                         }
-                    }
 
-                    is SpeechRecognizerResponse.FinalTextResponse -> {
-                        if (response.text.isNotBlank()) {
-                            emit(SpeechEvent.FinalTranscript(response.text))
+                        is SpeechRecognizerResponse.FinalTextResponse -> {
+                            if (response.text.isNotBlank()) {
+                                rapidCompletions = 0
+                                emit(SpeechEvent.FinalTranscript(response.text))
+                            }
                         }
-                    }
 
-                    is SpeechRecognizerResponse.AudioLevelResponse -> {
-                        emit(SpeechEvent.AudioLevel(normalizeMlKitAudioLevel(response.audioLevel)))
-                    }
+                        is SpeechRecognizerResponse.AudioLevelResponse -> {
+                            emit(SpeechEvent.AudioLevel(normalizeMlKitAudioLevel(response.audioLevel)))
+                        }
 
-                    is SpeechRecognizerResponse.ErrorResponse -> {
-                        val ex = response.e
-                        if (isFallbackError(ex)) {
-                            fellBack = true
-                            emit(FallbackTriggerEvent(ex.message ?: "Switching speech engine"))
-                        } else {
-                            emit(
-                                SpeechEvent.Error(
-                                    message = humanizeGenAiError(ex),
-                                    recoverable = ex.errorCode == GenAiException.ErrorCode.BUSY
+                        is SpeechRecognizerResponse.ErrorResponse -> {
+                            val ex = response.e
+                            if (isFallbackError(ex)) {
+                                throw FallbackAbortException(ex.message ?: "Switching speech engine")
+                            } else {
+                                emit(
+                                    SpeechEvent.Error(
+                                        message = humanizeGenAiError(ex),
+                                        recoverable = ex.errorCode == GenAiException.ErrorCode.BUSY
+                                    )
                                 )
-                            )
+                            }
                         }
-                    }
 
-                    SpeechRecognizerResponse.CompletedResponse -> {
-                        if (!fellBack) {
-                            emit(SpeechEvent.Stopped)
+                        SpeechRecognizerResponse.CompletedResponse -> {
+                            val elapsedMs = System.currentTimeMillis() - sessionStartMs
+                            if (elapsedMs < 500L) {
+                                rapidCompletions += 1
+                            } else {
+                                rapidCompletions = 0
+                            }
+                            if (rapidCompletions >= 3) {
+                                throw FallbackAbortException("On-device speech session ended unexpectedly")
+                            }
+                            shouldContinueSession = true
                         }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (fa: FallbackAbortException) {
+                emit(FallbackTriggerEvent(fa.reason))
+                return@flow
+            } catch (ex: GenAiException) {
+                if (!emittedListening || isFallbackError(ex)) {
+                    emit(FallbackTriggerEvent(ex.message ?: "ML Kit speech unavailable"))
+                } else {
+                    emit(SpeechEvent.Error(humanizeGenAiError(ex), recoverable = false))
+                    emit(SpeechEvent.Stopped)
+                }
+                return@flow
+            } catch (t: Throwable) {
+                if (!emittedListening) {
+                    emit(FallbackTriggerEvent(t.message ?: "Unable to open on-device speech"))
+                } else {
+                    emit(SpeechEvent.Error(t.message ?: "Speech recognition interrupted", recoverable = true))
+                    emit(SpeechEvent.Stopped)
+                }
+                return@flow
+            } finally {
+                withContext(NonCancellable) {
+                    runCatching { client?.stopRecognition() }
+                    runCatching { micSource?.close() }
+                    runCatching { client?.close() }
+                }
             }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (ex: GenAiException) {
-            if (!emittedListening || isFallbackError(ex)) {
-                emit(FallbackTriggerEvent(ex.message ?: "ML Kit speech unavailable"))
-            } else {
-                emit(SpeechEvent.Error(humanizeGenAiError(ex), recoverable = false))
+
+            if (!shouldContinueSession) {
                 emit(SpeechEvent.Stopped)
+                return@flow
             }
-        } catch (t: Throwable) {
-            if (!emittedListening) {
-                emit(FallbackTriggerEvent(t.message ?: "Unable to open on-device speech"))
-            } else {
-                emit(SpeechEvent.Error(t.message ?: "Speech recognition interrupted", recoverable = true))
-                emit(SpeechEvent.Stopped)
-            }
-        } finally {
-            withContext(NonCancellable) {
-                runCatching { client?.stopRecognition() }
-                runCatching { micSource?.close() }
-                runCatching { client?.close() }
-            }
+            delay(150L)
         }
     }.flowOn(Dispatchers.IO)
 
@@ -347,6 +373,7 @@ class SpeechEngineManager(private val context: Context) {
         var active = true
         var recognizer: PlatformSpeechRecognizer? = null
         var restartJob: Job? = null
+        var consecutiveErrors = 0
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -379,7 +406,9 @@ class SpeechEngineManager(private val context: Context) {
                     trySend(SpeechEvent.Listening(kind))
                 }
 
-                override fun onBeginningOfSpeech() = Unit
+                override fun onBeginningOfSpeech() {
+                    consecutiveErrors = 0
+                }
 
                 override fun onRmsChanged(rmsdB: Float) {
                     val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
@@ -394,11 +423,29 @@ class SpeechEngineManager(private val context: Context) {
                     when (error) {
                         PlatformSpeechRecognizer.ERROR_NO_MATCH,
                         PlatformSpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                            consecutiveErrors = 0
                             scheduleRestart(150L)
                         }
 
                         PlatformSpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                            scheduleRestart(350L)
+                            consecutiveErrors += 1
+                            runCatching { recognizer?.cancel() }
+                            if (consecutiveErrors >= MAX_PLATFORM_ERRORS) {
+                                active = false
+                                if (preferOnDevice) {
+                                    trySend(FallbackTriggerEvent("Platform recognizer stayed busy"))
+                                } else {
+                                    trySend(
+                                        SpeechEvent.Error(
+                                            message = "Speech recognizer is busy. Try Timed Scroll or restart.",
+                                            recoverable = false
+                                        )
+                                    )
+                                }
+                                close()
+                            } else {
+                                scheduleRestart(380L)
+                            }
                         }
 
                         PlatformSpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
@@ -413,9 +460,19 @@ class SpeechEngineManager(private val context: Context) {
                         }
 
                         else -> {
+                            consecutiveErrors += 1
                             if (preferOnDevice) {
                                 active = false
                                 trySend(FallbackTriggerEvent("Platform on-device recognizer error $error"))
+                                close()
+                            } else if (consecutiveErrors >= MAX_PLATFORM_ERRORS) {
+                                active = false
+                                trySend(
+                                    SpeechEvent.Error(
+                                        message = "Speech recognition error ($error). Switch to Timed Scroll.",
+                                        recoverable = false
+                                    )
+                                )
                                 close()
                             } else {
                                 scheduleRestart(400L)
@@ -425,6 +482,7 @@ class SpeechEngineManager(private val context: Context) {
                 }
 
                 override fun onResults(results: Bundle?) {
+                    consecutiveErrors = 0
                     val text = results
                         ?.getStringArrayList(PlatformSpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
@@ -435,6 +493,7 @@ class SpeechEngineManager(private val context: Context) {
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
+                    consecutiveErrors = 0
                     val text = partialResults
                         ?.getStringArrayList(PlatformSpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
@@ -492,4 +551,9 @@ class SpeechEngineManager(private val context: Context) {
     }
 
     private data class FallbackTriggerEvent(val reason: String)
+    private class FallbackAbortException(val reason: String) : RuntimeException(reason)
+
+    companion object {
+        private const val MAX_PLATFORM_ERRORS = 5
+    }
 }

@@ -51,6 +51,25 @@ class ScriptAlignerTest {
     }
 
     @Test
+    fun `filler words and trailing misheard ASR word do not stall alignment`() {
+        val aligner = ScriptAligner(sampleScript)
+        aligner.onTranscript("um good morning uh everyone", isFinal = true)
+        assertEquals(2, aligner.currentWordIndex)
+
+        // Trailing garbled word "zork" after valid phrase "and thank you"
+        val resilient = aligner.onTranscript("and thank you zork", isFinal = false)
+        assertTrue(resilient.matched)
+        assertEquals(5, resilient.currentWordIndex)
+    }
+
+    @Test
+    fun `hyphenated compounds match space-separated ASR transcripts`() {
+        val aligner = ScriptAligner(sampleScript)
+        aligner.onTranscript("powered by on device intelligence", isFinal = true)
+        assertTrue(aligner.isFinished)
+    }
+
+    @Test
     fun `fuzzy matching handles slight ASR spelling variance`() {
         val aligner = ScriptAligner(sampleScript)
         aligner.onTranscript("good morning everyon and thank you for being here today", isFinal = true)
@@ -71,7 +90,6 @@ class ScriptAlignerTest {
 
         // Single stray "the" far ahead (>3 words away) must not jump to "the second"
         val stray = aligner.onTranscript("the", isFinal = false)
-        // It may match nearby "the" at index 3 (step 1), never index 9 (step 7)
         assertTrue(stray.currentWordIndex <= 3)
 
         // Explicit 2+ word skip lands accurately on "second chapter"
@@ -79,6 +97,25 @@ class ScriptAlignerTest {
         assertTrue(skip.matched)
         assertEquals(11, skip.currentWordIndex)
         assertEquals("chapter", aligner.wordTokens[skip.currentWordIndex].normalized)
+    }
+
+    @Test
+    fun `long skip over 12 words requires trigram match`() {
+        val aligner = ScriptAligner(
+            "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen."
+        )
+        aligner.onTranscript("one two", isFinal = true)
+        assertEquals(1, aligner.currentWordIndex)
+
+        // Bigram 15 words ahead is rejected (>12 step requires trigram)
+        val rejectedBigram = aligner.onTranscript("sixteen seventeen", isFinal = true)
+        assertFalse(rejectedBigram.matched)
+        assertEquals(1, aligner.currentWordIndex)
+
+        // Trigram 15 words ahead snaps cleanly
+        val acceptedTrigram = aligner.onTranscript("fifteen sixteen seventeen", isFinal = true)
+        assertTrue(acceptedTrigram.matched)
+        assertEquals(16, acceptedTrigram.currentWordIndex)
     }
 
     @Test

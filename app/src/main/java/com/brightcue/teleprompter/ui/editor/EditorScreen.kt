@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -155,7 +156,9 @@ fun EditorScreenContent(
             EditorToolbar(
                 hasBody = state.body.isNotBlank(),
                 onInsertCue = { cue ->
-                    val prefix = if (bodyFieldValue.text.isEmpty() || bodyFieldValue.text.endsWith("\n")) "" else "\n\n"
+                    val start = bodyFieldValue.selection.min.coerceIn(0, bodyFieldValue.text.length)
+                    val textBefore = bodyFieldValue.text.substring(0, start)
+                    val prefix = if (textBefore.isEmpty() || textBefore.endsWith("\n")) "" else "\n\n"
                     insertAtCursor("$prefix$cue\n\n")
                 },
                 onPaste = {
@@ -229,7 +232,7 @@ fun EditorScreenContent(
                     cursorBrush = SolidColor(CueGold),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(520.dp),
+                        .defaultMinSize(minHeight = 420.dp),
                     decorationBox = { innerTextField ->
                         Box {
                             if (bodyFieldValue.text.isEmpty()) {

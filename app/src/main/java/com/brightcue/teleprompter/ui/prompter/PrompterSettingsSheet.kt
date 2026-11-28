@@ -131,7 +131,7 @@ fun PrompterSettingsSheet(
                 options = PrompterSettings.EYE_LINE_PRESETS.map { it.first },
                 selectedIndex = PrompterSettings.EYE_LINE_PRESETS.indexOfFirst {
                     abs(it.second - settings.eyeLineFraction) < 0.04f
-                }.coerceAtLeast(1),
+                }.let { if (it < 0) 1 else it },
                 onSelect = { idx ->
                     onEyeLineChange(PrompterSettings.EYE_LINE_PRESETS[idx].second)
                 }
