@@ -53,6 +53,7 @@ import com.brightcue.teleprompter.ui.theme.SpokenSlate
 import com.brightcue.teleprompter.ui.theme.WarmIvory
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,7 +105,7 @@ fun PrompterSettingsSheet(
 
             SettingSliderRow(
                 label = "Line Spacing",
-                valueLabel = String.format("%.2fx", settings.lineHeightMultiplier),
+                valueLabel = String.format(Locale.US, "%.2fx", settings.lineHeightMultiplier),
                 value = settings.lineHeightMultiplier,
                 valueRange = PrompterSettings.MIN_LINE_HEIGHT..PrompterSettings.MAX_LINE_HEIGHT,
                 onValueChange = onLineHeightChange

@@ -1,6 +1,11 @@
 package com.brightcue.teleprompter.ui.library
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -31,6 +36,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -66,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -91,7 +98,9 @@ import com.brightcue.teleprompter.ui.theme.ObsidianSurface
 import com.brightcue.teleprompter.ui.theme.SoftCoral
 import com.brightcue.teleprompter.ui.theme.SpokenSlate
 import com.brightcue.teleprompter.ui.theme.WarmIvory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun LibraryScreen(
@@ -109,9 +118,27 @@ fun LibraryScreen(
         )
     )
     val state by vm.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showAiDialog by remember { mutableStateOf(false) }
+
+    val importDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val imported = readTextDocument(context, uri)
+            if (imported == null) {
+                snackbarHostState.showSnackbar(
+                    message = "Could not import text from that file.",
+                    duration = SnackbarDuration.Short
+                )
+            } else {
+                vm.importScript(imported.first, imported.second, onOpenEditor)
+            }
+        }
+    }
 
     LibraryScreenContent(
         state = state,
@@ -120,6 +147,9 @@ fun LibraryScreen(
         onOpenEditor = onOpenEditor,
         onOpenPrompter = onOpenPrompter,
         onCreateNewScript = { vm.createNewScript(onOpenEditor) },
+        onImportScript = {
+            importDocumentLauncher.launch(arrayOf("text/plain", "text/markdown", "text/*"))
+        },
         onDuplicateScript = vm::duplicateScript,
         onDeleteScript = { id ->
             vm.deleteScript(id) { title ->
@@ -157,6 +187,7 @@ fun LibraryScreenContent(
     onOpenEditor: (String) -> Unit,
     onOpenPrompter: (String) -> Unit,
     onCreateNewScript: () -> Unit,
+    onImportScript: () -> Unit,
     onDuplicateScript: (String) -> Unit,
     onDeleteScript: (String) -> Unit,
     onOpenAiDialog: () -> Unit
@@ -211,6 +242,7 @@ fun LibraryScreenContent(
                     searchExpanded = !searchExpanded
                     if (!searchExpanded) onSearchQueryChange("")
                 },
+                onImportScript = onImportScript,
                 onOpenAiDialog = onOpenAiDialog
             )
 
@@ -293,12 +325,13 @@ private fun LibraryHeader(
     availability: EngineAvailability,
     searchExpanded: Boolean,
     onToggleSearch: () -> Unit,
+    onImportScript: () -> Unit,
     onOpenAiDialog: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 22.dp, end = 14.dp, top = 16.dp, bottom = 10.dp),
+            .padding(start = 22.dp, end = 10.dp, top = 16.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
@@ -324,7 +357,13 @@ private fun LibraryHeader(
             onClick = onOpenAiDialog
         )
 
-        Spacer(modifier = Modifier.width(4.dp))
+        IconButton(onClick = onImportScript) {
+            Icon(
+                imageVector = Icons.Rounded.FileOpen,
+                contentDescription = "Import text script",
+                tint = MutedSlate
+            )
+        }
 
         IconButton(onClick = onToggleSearch) {
             Icon(
@@ -722,9 +761,41 @@ private fun LibraryScreenPreview() {
             onOpenEditor = {},
             onOpenPrompter = {},
             onCreateNewScript = {},
+            onImportScript = {},
             onDuplicateScript = {},
             onDeleteScript = {},
             onOpenAiDialog = {}
         )
     }
 }
+
+private suspend fun readTextDocument(context: Context, uri: Uri): Pair<String, String>? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                it.readText()
+            }?.trim().orEmpty()
+            if (content.isEmpty()) return@runCatching null
+
+            var fileName: String? = null
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) fileName = cursor.getString(idx)
+                }
+            }
+            val cleanTitle = fileName
+                ?.replace(Regex("\\.(txt|md|markdown)$", RegexOption.IGNORE_CASE), "")
+                ?.trim()
+                ?.ifBlank { "Imported Script" }
+                ?: "Imported Script"
+
+            cleanTitle to content
+        }.getOrNull()
+    }

@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BrightCue Privacy Policy</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #090a0d;
+      --surface: #12141a;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f5f4f0;
+      --muted: #8a91a0;
+      --gold: #f5b841;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      padding: 40px 20px;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 32px 28px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 1.4rem;
+      letter-spacing: -0.02em;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--gold);
+    }
+    h1 { margin: 12px 0 4px; font-size: 1.8rem; }
+    .updated { color: var(--muted); font-size: 0.9rem; margin-bottom: 24px; }
+    h2 { margin-top: 24px; font-size: 1.15rem; color: var(--gold); }
+    p, li { color: #d9d8d2; }
+    a { color: var(--gold); }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">BrightCue <span class="dot"></span></div>
+    <h1>Privacy Policy</h1>
+    <div class="updated">Last updated: November 28, 2026</div>
+
+    <p>
+      BrightCue is an Android smart teleprompter designed around local, on-device processing.
+      Your scripts and your voice belong to you.
+    </p>
+
+    <h2>1. Microphone &amp; Voice Processing</h2>
+    <ul>
+      <li><strong>Voice AI mode</strong> requests Android <code>RECORD_AUDIO</code> permission solely to follow your spoken position in your script in real time.</li>
+      <li>BrightCue does <strong>not</strong> record, save, or upload audio files to BrightCue servers.</li>
+      <li>On compatible devices running ML Kit GenAI (Gemini Nano via Android AICore) or Android on-device speech recognition, audio is processed locally on your device.</li>
+      <li>On devices where hardware on-device speech recognition is unavailable, Android's system speech recognition service may process audio according to your device's system speech provider settings, or you can use <strong>Timed Scroll</strong> mode with no microphone access required.</li>
+    </ul>
+
+    <h2>2. Scripts &amp; Settings Storage</h2>
+    <p>
+      Your scripts and teleprompter preferences are stored locally in your device's app-private storage.
+      If you have Android Backup enabled on your device, Android may back up your scripts and preferences to your personal Google Drive backup according to your Android system settings.
+    </p>
+
+    <h2>3. Data Sharing &amp; Analytics</h2>
+    <p>
+      BrightCue contains no ads, no third-party ad SDKs, and no user behavior tracking.
+      Google ML Kit / Google Play Services components may check on-device model availability or download requested on-device speech models via Android AICore / Google Play Services.
+    </p>
+
+    <h2>4. Contact</h2>
+    <p>
+      Questions or feedback can be submitted through our repository at
+      <a href="https://github.com/joashrajin/brightcueprompter">github.com/joashrajin/brightcueprompter</a>.
+    </p>
+  </main>
+</body>
+</html>

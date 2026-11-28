@@ -122,7 +122,6 @@ class EditorViewModel(
     }
 
     override fun onCleared() {
-        super.onCleared()
         buildDirtySnapshot()?.let { scriptRepository.saveScriptAsync(it) }
     }
 

@@ -70,6 +70,13 @@ class LibraryViewModel(
         }
     }
 
+    fun importScript(title: String, body: String, onImported: (String) -> Unit) {
+        viewModelScope.launch {
+            val created = scriptRepository.createScript(title = title, body = body)
+            onImported(created.id)
+        }
+    }
+
     fun duplicateScript(id: String) {
         viewModelScope.launch {
             scriptRepository.duplicateScript(id)

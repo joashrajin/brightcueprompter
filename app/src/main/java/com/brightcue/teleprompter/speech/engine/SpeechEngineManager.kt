@@ -57,8 +57,17 @@ class SpeechEngineManager(private val context: Context) {
         if (!force && _availability.value is EngineAvailability.Downloading) return
         _availability.value = EngineAvailability.Checking
 
-        val advancedStatus = checkMlKitStatus(SpeechRecognizerOptions.Mode.MODE_ADVANCED)
-        val basicStatus = checkMlKitStatus(SpeechRecognizerOptions.Mode.MODE_BASIC)
+        val mlKitSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        val advancedStatus = if (mlKitSupported) {
+            checkMlKitStatus(SpeechRecognizerOptions.Mode.MODE_ADVANCED)
+        } else {
+            FeatureStatus.UNAVAILABLE
+        }
+        val basicStatus = if (mlKitSupported) {
+            checkMlKitStatus(SpeechRecognizerOptions.Mode.MODE_BASIC)
+        } else {
+            FeatureStatus.UNAVAILABLE
+        }
         val platformFallback = detectPlatformFallback()
 
         _availability.value = when {
@@ -208,11 +217,13 @@ class SpeechEngineManager(private val context: Context) {
 
     private suspend fun buildEngineTierOrder(): List<SpeechEngineKind> {
         val tiers = mutableListOf<SpeechEngineKind>()
-        if (checkMlKitStatus(SpeechRecognizerOptions.Mode.MODE_ADVANCED) == FeatureStatus.AVAILABLE) {
-            tiers += SpeechEngineKind.MLKIT_GENAI_ADVANCED
-        }
-        if (checkMlKitStatus(SpeechRecognizerOptions.Mode.MODE_BASIC) == FeatureStatus.AVAILABLE) {
-            tiers += SpeechEngineKind.MLKIT_ON_DEVICE_BASIC
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (checkMlKitStatus(SpeechRecognizerOptions.Mode.MODE_ADVANCED) == FeatureStatus.AVAILABLE) {
+                tiers += SpeechEngineKind.MLKIT_GENAI_ADVANCED
+            }
+            if (checkMlKitStatus(SpeechRecognizerOptions.Mode.MODE_BASIC) == FeatureStatus.AVAILABLE) {
+                tiers += SpeechEngineKind.MLKIT_ON_DEVICE_BASIC
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             runCatching { PlatformSpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
@@ -258,6 +269,10 @@ class SpeechEngineManager(private val context: Context) {
     }
 
     private fun listenWithMlKit(mode: Int, kind: SpeechEngineKind): Flow<Any> = flow {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            emit(FallbackTriggerEvent("ML Kit microphone streaming requires Android 12+"))
+            return@flow
+        }
         var rapidCompletions = 0
 
         while (currentCoroutineContext().isActive) {

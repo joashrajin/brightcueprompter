@@ -9,8 +9,9 @@
   2. **ML Kit On-Device Speech (`MODE_BASIC`)** — Reactive local streaming acoustic recognition.
   3. **Android On-Device `SpeechRecognizer`** — Platform offline recognizer (Android 12+).
   4. **System Speech Fallback & Timed Scroll** — Guaranteed readiness on every Android device (`minSdk 26+`).
-- **Smart Fuzzy Script Aligner**: Sliding-window n-gram + Levenshtein aligner that tracks partial/final ASR transcripts, ignores `[PAUSE]` / `[BEAT]` cues, holds steady during ad-libs, and smoothly snaps when you skip ahead.
-- **Studio Obsidian UI**: OLED-dark Jetpack Compose interface with Warm Cue Gold reading guide, subtle top/bottom vignettes, live 5-bar voice pulse meter, beam-splitter horizontal mirroring, countdown timer, and instant touch-drag re-anchoring.
+- **Smart Fuzzy Script Aligner**: Sliding-window n-gram + Levenshtein aligner that tracks partial/final ASR transcripts, handles hyphenated compounds & fillers, ignores `[PAUSE]` / `[BEAT]` cues, holds steady during ad-libs, and snaps when you skip ahead.
+- **Studio Obsidian UI**: OLED-dark Jetpack Compose interface with Warm Cue Gold eye-line guide, adaptive landscape tripod layout, live 5-bar voice pulse meter, beam-splitter horizontal mirroring, countdown timer, and instant touch-drag re-anchoring.
+- **Creator Workflow**: Import `.txt` / `.md` scripts, **Share-to-BrightCue** from any app, and control playback or WPM speed hands-free with volume buttons or a Bluetooth clicker.
 
 ## Tech Stack
 
@@ -19,8 +20,10 @@
 - DataStore Preferences + Kotlinx Serialization
 - Coroutines & Flow
 
-## Build & Test
+## Build, Test, & Release
 
 ```bash
-./gradlew testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest lintDebug assembleDebug bundleRelease
 ```
+
+See [docs/PLAY_STORE_RELEASE.md](docs/PLAY_STORE_RELEASE.md) and [docs/privacy-policy.html](docs/privacy-policy.html) for Play Store signing and publishing steps.

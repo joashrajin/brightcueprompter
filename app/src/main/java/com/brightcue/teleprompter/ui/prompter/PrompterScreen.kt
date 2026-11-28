@@ -2,7 +2,10 @@ package com.brightcue.teleprompter.ui.prompter
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,9 +47,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -54,6 +59,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -87,6 +93,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -118,6 +125,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -127,6 +135,7 @@ fun PrompterScreen(
     scriptRepository: ScriptRepository,
     settingsRepository: SettingsRepository,
     speechEngineManager: SpeechEngineManager,
+    hardwareRemoteController: HardwareRemoteController,
     onNavigateBack: () -> Unit
 ) {
     val vm: PrompterViewModel = viewModel(
@@ -143,10 +152,22 @@ fun PrompterScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showMicSettingsDialog by remember { mutableStateOf(false) }
 
-    // Pause active microphone/scroll when backgrounding or leaving the screen
+    // Activate volume-button & Bluetooth clicker interception only while prompter is visible
+    DisposableEffect(hardwareRemoteController) {
+        hardwareRemoteController.isPrompterActive = true
+        onDispose {
+            hardwareRemoteController.isPrompterActive = false
+        }
+    }
+
+    // Pause active microphone/scroll when backgrounding or leaving (but preserve across rotation)
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        vm.pausePlayback()
+        val changingConfigs = (context as? Activity)?.isChangingConfigurations == true
+        if (!changingConfigs) {
+            vm.pausePlayback()
+        }
     }
 
     // Keep screen awake while on the teleprompter stage
@@ -164,15 +185,25 @@ fun PrompterScreen(
         if (granted) {
             vm.startPlayback()
         } else {
-            coroutineScope.launch {
-                val res = snackbarHostState.showSnackbar(
-                    message = "Microphone permission denied. Switch to Timed Scroll?",
-                    actionLabel = "Use Timed",
-                    duration = SnackbarDuration.Long
+            val activity = context as? Activity
+            val permanentlyDenied = activity != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.RECORD_AUDIO
                 )
-                if (res == SnackbarResult.ActionPerformed) {
-                    vm.switchTrackingMode(TrackingMode.TIMED_SCROLL)
-                    vm.startPlayback()
+            if (permanentlyDenied) {
+                showMicSettingsDialog = true
+            } else {
+                coroutineScope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Microphone permission denied. Switch to Timed Scroll?",
+                        actionLabel = "Use Timed",
+                        duration = SnackbarDuration.Long
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        vm.switchTrackingMode(TrackingMode.TIMED_SCROLL)
+                        vm.startPlayback()
+                    }
                 }
             }
         }
@@ -182,6 +213,13 @@ fun PrompterScreen(
         val msg = state.statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
         vm.clearStatusMessage()
+    }
+
+    LaunchedEffect(state.hudBannerMessage) {
+        if (state.hudBannerMessage != null) {
+            delay(1_200L)
+            vm.clearHudBannerMessage()
+        }
     }
 
     // Auto-hide floating HUD 3s after playback starts (when settings sheet isn't open)
@@ -210,6 +248,36 @@ fun PrompterScreen(
             }
         } else {
             vm.startPlayback()
+        }
+    }
+
+    val latestHandlePlayPause by rememberUpdatedState(::handlePlayPause)
+    val latestIsRunning by rememberUpdatedState(state.isRunning)
+    val latestMode by rememberUpdatedState(state.settings.trackingMode)
+
+    LaunchedEffect(hardwareRemoteController) {
+        hardwareRemoteController.events.collect { action ->
+            when (action) {
+                RemoteAction.PLAY_PAUSE -> latestHandlePlayPause()
+                RemoteAction.RESET -> {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    vm.resetSession()
+                }
+                RemoteAction.VOLUME_UP -> {
+                    if (latestIsRunning && latestMode == TrackingMode.TIMED_SCROLL) {
+                        vm.nudgeScrollWpm(+10)
+                    } else {
+                        latestHandlePlayPause()
+                    }
+                }
+                RemoteAction.VOLUME_DOWN -> {
+                    if (latestIsRunning && latestMode == TrackingMode.TIMED_SCROLL) {
+                        vm.nudgeScrollWpm(-10)
+                    } else {
+                        latestHandlePlayPause()
+                    }
+                }
+            }
         }
     }
 
@@ -267,6 +335,50 @@ fun PrompterScreen(
             onDownloadAi = vm::downloadAiModel,
             onRefreshAi = vm::refreshAiAvailability,
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showMicSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showMicSettingsDialog = false },
+            containerColor = ObsidianElevated,
+            titleContentColor = WarmIvory,
+            textContentColor = MutedSlate,
+            title = { Text("Microphone Access Needed") },
+            text = {
+                Text(
+                    "Voice AI tracking needs Microphone permission in Android Settings, or you can switch straight to Timed Scroll."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showMicSettingsDialog = false
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        )
+                        context.startActivity(intent)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CueGold,
+                        contentColor = ObsidianBg
+                    )
+                ) {
+                    Text("Open Settings")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showMicSettingsDialog = false
+                        vm.switchTrackingMode(TrackingMode.TIMED_SCROLL)
+                        vm.startPlayback()
+                    }
+                ) {
+                    Text("Use Timed Mode", color = CueGold)
+                }
+            }
         )
     }
 }
@@ -538,20 +650,11 @@ fun PrompterScreenContent(
         }
     }
 
-    Scaffold(
-        containerColor = ObsidianBg,
-        snackbarHost = {
-            SnackbarHost(hostState = snackbarHostState) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    containerColor = ObsidianElevated,
-                    contentColor = WarmIvory,
-                    actionColor = CueGold,
-                    shape = RoundedCornerShape(14.dp)
-                )
-            }
-        }
-    ) { _ ->
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBg)
+    ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -560,6 +663,7 @@ fun PrompterScreenContent(
                     detectTapGestures(onTap = { onToggleControls() })
                 }
         ) {
+            val isCompactHeight = maxHeight < 500.dp
             val viewportHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
             val eyeLineY = viewportHeightPx * state.settings.eyeLineFraction
             val bandHeightPx = (lineHeightPx * 1.30f).coerceAtLeast(1f)
@@ -632,26 +736,30 @@ fun PrompterScreenContent(
                 )
             }
 
-            // Top and bottom soft edge vignettes
+            // Top and bottom soft edge vignettes (solid behind HUD/dock, fading cleanly into stage)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(110.dp)
+                    .height(if (isCompactHeight) 96.dp else 132.dp)
                     .align(Alignment.TopCenter)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(ObsidianBg, ObsidianBg.copy(alpha = 0.65f), Color.Transparent)
+                            0.0f to ObsidianBg,
+                            0.55f to ObsidianBg.copy(alpha = 0.88f),
+                            1.0f to Color.Transparent
                         )
                     )
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(130.dp)
+                    .height(if (isCompactHeight) 96.dp else 136.dp)
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, ObsidianBg.copy(alpha = 0.75f), ObsidianBg)
+                            0.0f to Color.Transparent,
+                            0.45f to ObsidianBg.copy(alpha = 0.85f),
+                            1.0f to ObsidianBg
                         )
                     )
             )
@@ -686,11 +794,36 @@ fun PrompterScreenContent(
                 availability = state.engineAvailability,
                 audioLevel = state.audioLevel,
                 dimmed = state.isRunning && !state.showControls,
+                compact = isCompactHeight,
                 onNavigateBack = onNavigateBack,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
             )
+
+            // Transient speed / status HUD pill
+            AnimatedVisibility(
+                visible = state.hudBannerMessage != null,
+                enter = fadeIn(tween(120)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = if (isCompactHeight) 52.dp else 64.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = ObsidianGlass,
+                    border = BorderStroke(1.dp, CueGold.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = state.hudBannerMessage.orEmpty(),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = CueGold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
 
             // Countdown Overlay
             val countdown = state.countdownRemaining
@@ -720,7 +853,10 @@ fun PrompterScreenContent(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                    .padding(
+                        horizontal = 20.dp,
+                        vertical = if (isCompactHeight) 10.dp else 18.dp
+                    )
             ) {
                 PrompterControlDock(
                     isRunning = state.isRunning || state.countdownRemaining != null,
@@ -734,6 +870,22 @@ fun PrompterScreenContent(
                 )
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 92.dp, start = 16.dp, end = 16.dp)
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                containerColor = ObsidianElevated,
+                contentColor = WarmIvory,
+                actionColor = CueGold,
+                shape = RoundedCornerShape(14.dp)
+            )
+        }
     }
 }
 
@@ -746,6 +898,7 @@ private fun PrompterTopHud(
     availability: EngineAvailability,
     audioLevel: Float,
     dimmed: Boolean,
+    compact: Boolean,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -758,7 +911,7 @@ private fun PrompterTopHud(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 12.dp)
             .graphicsLayer { alpha = hudAlpha },
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1018,14 +1171,13 @@ private fun buildStyledScript(
             when (token.kind) {
                 TokenKind.CUE -> {
                     cueOffsets += length
-                    val cueDisplay = " · ${token.normalized} · "
+                    val cueDisplay = "· ${token.normalized} ·"
                     pushStyle(
                         SpanStyle(
-                            color = CueGold,
-                            background = CueGoldDim,
-                            fontSize = (fontSizeSp * 0.45f).coerceAtLeast(13f).sp,
+                            color = CueGold.copy(alpha = 0.92f),
+                            fontSize = (fontSizeSp * 0.44f).coerceAtLeast(13f).sp,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.5.sp
+                            letterSpacing = 2.sp
                         )
                     )
                     append(cueDisplay)
@@ -1076,7 +1228,7 @@ private fun buildStyledScript(
 private fun formatElapsed(totalSeconds: Int): String {
     val mins = totalSeconds / 60
     val secs = totalSeconds % 60
-    return String.format("%02d:%02d", mins, secs)
+    return String.format(Locale.US, "%02d:%02d", mins, secs)
 }
 
 @Preview(showBackground = true, backgroundColor = 0xFF090A0D)

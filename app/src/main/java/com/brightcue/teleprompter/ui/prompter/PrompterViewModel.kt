@@ -40,6 +40,7 @@ data class PrompterUiState(
     val audioLevel: Float = 0f,
     val isFinished: Boolean = false,
     val statusMessage: String? = null,
+    val hudBannerMessage: String? = null,
     val showControls: Boolean = true,
     val resetGeneration: Int = 0
 )
@@ -100,6 +101,19 @@ class PrompterViewModel(
 
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun clearHudBannerMessage() {
+        _uiState.update { it.copy(hudBannerMessage = null) }
+    }
+
+    fun nudgeScrollWpm(delta: Int) {
+        val current = _uiState.value.settings.scrollWpm
+        val next = (current + delta).coerceIn(PrompterSettings.MIN_WPM, PrompterSettings.MAX_WPM)
+        viewModelScope.launch {
+            settingsRepository.updateScrollWpm(next)
+        }
+        _uiState.update { it.copy(hudBannerMessage = "$next WPM") }
     }
 
     fun startPlayback() {
@@ -340,7 +354,6 @@ class PrompterViewModel(
     }
 
     override fun onCleared() {
-        super.onCleared()
         countdownJob?.cancel()
         finishStopJob?.cancel()
         playbackJob?.cancel()

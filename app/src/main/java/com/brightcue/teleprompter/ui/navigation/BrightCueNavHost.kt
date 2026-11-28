@@ -5,6 +5,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -27,6 +30,19 @@ private object Routes {
 @Composable
 fun BrightCueNavHost(container: AppContainer) {
     val navController = rememberNavController()
+    val pendingShare by container.incomingShareController.pendingShare.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingShare) {
+        val draft = pendingShare ?: return@LaunchedEffect
+        val created = container.scriptRepository.createScript(
+            title = draft.title,
+            body = draft.body
+        )
+        container.incomingShareController.consume()
+        navController.navigate(Routes.editor(created.id)) {
+            launchSingleTop = true
+        }
+    }
 
     NavHost(
         navController = navController,
@@ -90,6 +106,7 @@ fun BrightCueNavHost(container: AppContainer) {
                 scriptRepository = container.scriptRepository,
                 settingsRepository = container.settingsRepository,
                 speechEngineManager = container.speechEngineManager,
+                hardwareRemoteController = container.hardwareRemoteController,
                 onNavigateBack = { navController.popBackStack() }
             )
         }
