@@ -1,8 +1,5 @@
 package com.brightcue.teleprompter.ui.library
 
-import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -80,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.brightcue.teleprompter.data.ScriptDocumentParser
 import com.brightcue.teleprompter.data.ScriptRepository
 import com.brightcue.teleprompter.data.SettingsRepository
 import com.brightcue.teleprompter.data.model.Script
@@ -99,9 +97,7 @@ import com.brightcue.teleprompter.ui.theme.ObsidianSurface
 import com.brightcue.teleprompter.ui.theme.SoftCoral
 import com.brightcue.teleprompter.ui.theme.SpokenSlate
 import com.brightcue.teleprompter.ui.theme.WarmIvory
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 fun LibraryScreen(
@@ -129,14 +125,14 @@ fun LibraryScreen(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         coroutineScope.launch {
-            val imported = readTextDocument(context, uri)
+            val imported = ScriptDocumentParser.parseUri(context, uri)
             if (imported == null) {
                 snackbarHostState.showSnackbar(
-                    message = "Could not import text from that file.",
+                    message = "Could not import that file. Choose a .docx, .md, or .txt script.",
                     duration = SnackbarDuration.Short
                 )
             } else {
-                vm.importScript(imported.first, imported.second, onOpenEditor)
+                vm.importScript(imported.title, imported.body, onOpenEditor)
             }
         }
     }
@@ -149,7 +145,16 @@ fun LibraryScreen(
         onOpenPrompter = onOpenPrompter,
         onCreateNewScript = { vm.createNewScript(onOpenEditor) },
         onImportScript = {
-            importDocumentLauncher.launch(arrayOf("text/plain", "text/markdown", "text/*"))
+            importDocumentLauncher.launch(
+                arrayOf(
+                    ScriptDocumentParser.MIME_DOCX,
+                    ScriptDocumentParser.MIME_MARKDOWN,
+                    ScriptDocumentParser.MIME_X_MARKDOWN,
+                    ScriptDocumentParser.MIME_PLAIN_TEXT,
+                    "text/*",
+                    "application/octet-stream"
+                )
+            )
         },
         onDuplicateScript = vm::duplicateScript,
         onDeleteScript = { id ->
@@ -796,34 +801,3 @@ private fun LibraryScreenPreview() {
         )
     }
 }
-
-private suspend fun readTextDocument(context: Context, uri: Uri): Pair<String, String>? =
-    withContext(Dispatchers.IO) {
-        runCatching {
-            val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
-                it.readText()
-            }?.trim().orEmpty()
-            if (content.isEmpty()) return@runCatching null
-
-            var fileName: String? = null
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) fileName = cursor.getString(idx)
-                }
-            }
-            val cleanTitle = fileName
-                ?.replace(Regex("\\.(txt|md|markdown)$", RegexOption.IGNORE_CASE), "")
-                ?.trim()
-                ?.ifBlank { "Imported Script" }
-                ?: "Imported Script"
-
-            cleanTitle to content
-        }.getOrNull()
-    }

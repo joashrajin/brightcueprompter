@@ -53,7 +53,7 @@ Output bundle: `app/build/outputs/bundle/release/app-release.aab`
   • [PAUSE] and [BEAT] inline cue markers with automatic pace easing.
   • Beam-splitter glass mirror mode (text-only horizontal flip).
   • Volume buttons & Bluetooth clicker remote support (play/pause, reset, and live WPM speed nudges).
-  • Import .txt / .md scripts or share text directly from Notes & Google Docs into BrightCue.
+  • Import .docx, .md, and .txt scripts, or Share / Open With directly from Files, Google Docs, and Notes into BrightCue.
   ```
 
 ## 5. Play Console Declarations

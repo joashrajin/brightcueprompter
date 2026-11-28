@@ -11,7 +11,7 @@
   4. **System Speech Fallback & Timed Scroll** — Guaranteed readiness on every Android device (`minSdk 26+`).
 - **Smart Fuzzy Script Aligner**: Sliding-window n-gram + Levenshtein aligner that tracks partial/final ASR transcripts, handles hyphenated compounds & fillers, ignores `[PAUSE]` / `[BEAT]` cues, holds steady during ad-libs, and snaps when you skip ahead.
 - **Studio Obsidian UI**: OLED-dark Jetpack Compose interface with Warm Cue Gold eye-line guide, adaptive landscape tripod layout, live 5-bar voice pulse meter, beam-splitter horizontal mirroring, countdown timer, and instant touch-drag re-anchoring.
-- **Creator Workflow**: Import `.txt` / `.md` scripts, **Share-to-BrightCue** from any app, and control playback or WPM speed hands-free with volume buttons or a Bluetooth clicker.
+- **Creator Workflow**: Import `.docx`, `.md`, or `.txt` scripts (in-app file picker, **Share**, or **Open With**), and control playback or WPM speed hands-free with volume buttons or a Bluetooth clicker.
 
 ## Tech Stack
 

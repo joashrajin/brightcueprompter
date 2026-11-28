@@ -2,14 +2,19 @@ package com.brightcue.teleprompter
 
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
+import com.brightcue.teleprompter.data.ScriptDocumentParser
 import com.brightcue.teleprompter.ui.navigation.BrightCueNavHost
 import com.brightcue.teleprompter.ui.theme.BrightCueTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -59,14 +64,57 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        if (intent.type?.startsWith("text/") != true) return
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val streamUri = IntentCompat.getParcelableExtra(
+                    intent,
+                    Intent.EXTRA_STREAM,
+                    Uri::class.java
+                )
+                if (streamUri != null) {
+                    val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+                    importFromUri(streamUri, fallbackTitle = subject)
+                    return
+                }
+                if (intent.type?.startsWith("text/") == true) {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+                    if (!sharedText.isNullOrBlank()) {
+                        val parsed = ScriptDocumentParser.parseBytes(
+                            bytes = sharedText.toByteArray(Charsets.UTF_8),
+                            fileName = sharedSubject,
+                            mimeType = intent.type
+                        )
+                        if (parsed != null) {
+                            appContainer.incomingShareController.submit(
+                                title = sharedSubject?.takeIf { it.isNotBlank() } ?: parsed.title,
+                                body = parsed.body
+                            )
+                        } else {
+                            appContainer.incomingShareController.submit(
+                                title = sharedSubject,
+                                body = sharedText
+                            )
+                        }
+                    }
+                }
+            }
 
-        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-        val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
-        appContainer.incomingShareController.submit(
-            title = sharedSubject,
-            body = sharedText
-        )
+            Intent.ACTION_VIEW -> {
+                val dataUri = intent.data ?: return
+                importFromUri(dataUri)
+            }
+        }
+    }
+
+    private fun importFromUri(uri: Uri, fallbackTitle: String? = null) {
+        lifecycleScope.launch {
+            val parsed = ScriptDocumentParser.parseUri(this@MainActivity, uri) ?: return@launch
+            appContainer.incomingShareController.submit(
+                title = parsed.title.ifBlank { fallbackTitle.orEmpty() },
+                body = parsed.body
+            )
+        }
     }
 }
