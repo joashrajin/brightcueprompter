@@ -63,10 +63,16 @@ Output bundle: `app/build/outputs/bundle/release/app-release.aab`
   - No account creation required.
   - Scripts and preferences stay on-device; microphone audio is never stored or uploaded by BrightCue.
   - Note that Google Play Services / ML Kit may use standard diagnostic/model-delivery telemetry when checking or downloading on-device speech models.
-- **Store Graphics Needed**:
-  - App icon: `512 × 512 px` PNG
-  - Feature graphic: `1024 × 500 px` PNG
-  - Phone screenshots (portrait + landscape): `2–8` PNGs
+- **Store Graphics Ready (`store-assets/`)**:
+  - App icon (`512 × 512 px` PNG): `store-assets/app-icon-512.png`
+  - Feature graphic (`1024 × 500 px` PNG): `store-assets/feature-graphic-1024x500.png`
+  - Phone screenshots (`1080 × 1920` portrait + `1920 × 1080` landscape PNGs):
+    - `store-assets/screenshots/01-voice-tracking.png`
+    - `store-assets/screenshots/02-studio-stage.png`
+    - `store-assets/screenshots/03-stage-controls.png`
+    - `store-assets/screenshots/04-script-editor.png`
+    - `store-assets/screenshots/05-script-library.png`
+    - `store-assets/screenshots/06-landscape-rig.png`
 - **Release Track**:
   - Start with **Internal Testing** using the signed `app-release.aab`.
   - If using a personal developer account created after Nov 2023, complete the **14-day Closed Test (12+ testers)** before applying for Production.
