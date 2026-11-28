@@ -428,6 +428,9 @@ fun PrompterScreenContent(
     val latestLineHeightPx by rememberUpdatedState(lineHeightPx)
     val latestWpm by rememberUpdatedState(state.settings.scrollWpm)
     val latestWordCount by rememberUpdatedState(state.wordCount)
+    val latestWordIdx by rememberUpdatedState(state.currentWordIndex)
+    val latestIsAtPauseCue by rememberUpdatedState(state.isAtPauseCue)
+    val latestVoiceActivityMs by rememberUpdatedState(state.lastVoiceActivityMs)
     val latestDragging by rememberUpdatedState(isUserDragging)
     val latestPendingReanchor by rememberUpdatedState(pendingManualReanchor)
     val latestManualAnchor by rememberUpdatedState(onManualWordAnchor)
@@ -565,7 +568,87 @@ fun PrompterScreenContent(
         }
     }
 
-    // Critically-damped smooth auto-scroll chaser for Voice AI, Reset, and typography changes
+    // Active Voice AI driver: snappy damped tracking + bounded voice lead + slow calm glide across [PAUSE] cues
+    LaunchedEffect(state.isRunning, state.settings.trackingMode) {
+        if (!state.isRunning || state.settings.trackingMode != TrackingMode.VOICE_AI) {
+            return@LaunchedEffect
+        }
+
+        var pos = scrollState.value.toFloat()
+        var lastFrameNanos = 0L
+
+        while (isActive) {
+            val frameNanos = withFrameNanos { it }
+            if (lastFrameNanos == 0L) {
+                lastFrameNanos = frameNanos
+                pos = scrollState.value.toFloat()
+                continue
+            }
+            val dt = ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastFrameNanos = frameNanos
+
+            if (latestDragging || latestPendingReanchor) {
+                pos = scrollState.value.toFloat()
+                continue
+            }
+
+            val layout = latestLayout ?: continue
+            val offsets = latestStyledScript.wordRenderedStartOffsets
+            val textLen = latestStyledScript.annotatedText.length
+            val maxScroll = scrollState.maxValue.toFloat()
+            val wordIdx = latestWordIdx
+
+            val anchorTargetY = computeWordTargetY(
+                layout = layout,
+                wordOffsets = offsets,
+                textLen = textLen,
+                wordIndex = wordIdx,
+                lineHeightPx = latestLineHeightPx,
+                maxScrollPx = maxScroll
+            )
+
+            if (latestIsAtPauseCue && wordIdx >= 0 && wordIdx + 1 < offsets.size) {
+                val nextOffset = offsets[wordIdx + 1].coerceIn(0, (textLen - 1).coerceAtLeast(0))
+                val nextLine = layout.getLineForOffset(nextOffset)
+                val nextWordTargetY = PrompterScrollMath.scrollTargetForLine(
+                    lineTop = layout.getLineTop(nextLine),
+                    lineBottom = layout.getLineBottom(nextLine),
+                    lineHeightPx = latestLineHeightPx,
+                    maxScrollPx = maxScroll
+                )
+                if (pos < nextWordTargetY - 0.5f) {
+                    val creepSpeed = PrompterScrollMath.pauseCreepPixelsPerSecond(latestLineHeightPx)
+                    pos = (pos + creepSpeed * dt).coerceAtMost(nextWordTargetY)
+                }
+            } else {
+                val diff = anchorTargetY - pos
+                if (diff > 0.75f || pos > anchorTargetY + latestLineHeightPx * 0.9f) {
+                    pos = PrompterScrollMath.dampedStep(pos, anchorTargetY, dt, speed = 13.5f)
+                } else {
+                    val nowMs = System.currentTimeMillis()
+                    if (wordIdx >= 0 && nowMs - latestVoiceActivityMs <= 450L) {
+                        val leadCap = minOf(maxScroll, anchorTargetY + latestLineHeightPx * 0.85f)
+                        if (pos < leadCap) {
+                            val leadSpeed = PrompterScrollMath.voiceActivityLeadPixelsPerSecond(
+                                totalTextHeightPx = layout.size.height.toFloat(),
+                                lineHeightPx = latestLineHeightPx,
+                                wordCount = latestWordCount,
+                                wpm = latestWpm
+                            )
+                            pos = (pos + leadSpeed * dt).coerceAtMost(leadCap)
+                        }
+                    }
+                }
+            }
+
+            val rounded = pos.roundToInt().coerceIn(0, scrollState.maxValue)
+            if (rounded != scrollState.value) {
+                scrollState.scrollTo(rounded)
+            }
+        }
+    }
+
+    // Idle / paused target chaser for Reset, manual drag settle, and typography changes
     LaunchedEffect(
         state.currentWordIndex,
         state.resetGeneration,
@@ -579,54 +662,17 @@ fun PrompterScreenContent(
         state.isRunning,
         state.settings.trackingMode
     ) {
-        if (isUserDragging || pendingManualReanchor) return@LaunchedEffect
-        if (state.isRunning && state.settings.trackingMode == TrackingMode.TIMED_SCROLL) {
-            return@LaunchedEffect
-        }
+        if (isUserDragging || pendingManualReanchor || state.isRunning) return@LaunchedEffect
         val layout = textLayoutResult ?: return@LaunchedEffect
 
-        val targetY: Float = if (state.currentWordIndex < 0 || styledScript.wordRenderedStartOffsets.isEmpty()) {
-            0f
-        } else {
-            val idx = state.currentWordIndex.coerceIn(0, styledScript.wordRenderedStartOffsets.lastIndex)
-            val renderedOffset = styledScript.wordRenderedStartOffsets[idx]
-                .coerceIn(0, (styledScript.annotatedText.length - 1).coerceAtLeast(0))
-            val line = layout.getLineForOffset(renderedOffset)
-            val maxScroll = scrollState.maxValue.toFloat()
-            val currentLineTarget = PrompterScrollMath.scrollTargetForLine(
-                lineTop = layout.getLineTop(line),
-                lineBottom = layout.getLineBottom(line),
-                lineHeightPx = lineHeightPx,
-                maxScrollPx = maxScroll
-            )
-            if (line + 1 < layout.lineCount) {
-                val nextLineTarget = PrompterScrollMath.scrollTargetForLine(
-                    lineTop = layout.getLineTop(line + 1),
-                    lineBottom = layout.getLineBottom(line + 1),
-                    lineHeightPx = lineHeightPx,
-                    maxScrollPx = maxScroll
-                )
-                val lineStart = layout.getLineStart(line)
-                val lineEnd = layout.getLineEnd(line, visibleEnd = true)
-                val firstWord = PrompterScrollMath.findFirstWordAtOrAfterOffset(
-                    styledScript.wordRenderedStartOffsets,
-                    lineStart
-                )
-                val lastWord = PrompterScrollMath.findWordIndexAtOffset(
-                    styledScript.wordRenderedStartOffsets,
-                    (lineEnd - 1).coerceAtLeast(lineStart)
-                )
-                PrompterScrollMath.blendSubLineTarget(
-                    currentLineTarget = currentLineTarget,
-                    nextLineTarget = nextLineTarget,
-                    wordIndex = idx,
-                    firstWordOnLine = firstWord,
-                    lastWordOnLine = lastWord
-                )
-            } else {
-                currentLineTarget
-            }
-        }
+        val targetY = computeWordTargetY(
+            layout = layout,
+            wordOffsets = styledScript.wordRenderedStartOffsets,
+            textLen = styledScript.annotatedText.length,
+            wordIndex = state.currentWordIndex,
+            lineHeightPx = lineHeightPx,
+            maxScrollPx = scrollState.maxValue.toFloat()
+        )
 
         var pos = scrollState.value.toFloat()
         var lastNanos = 0L
@@ -790,12 +836,14 @@ fun PrompterScreenContent(
                 elapsedSeconds = state.elapsedSeconds,
                 trackingMode = state.settings.trackingMode,
                 isRunning = state.isRunning,
+                isAtPauseCue = state.isAtPauseCue,
                 activeEngineKind = state.activeEngineKind,
                 availability = state.engineAvailability,
                 audioLevel = state.audioLevel,
                 dimmed = state.isRunning && !state.showControls,
                 compact = isCompactHeight,
                 onNavigateBack = onNavigateBack,
+                onOpenSettings = onOpenSettings,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
@@ -845,7 +893,7 @@ fun PrompterScreenContent(
                 }
             }
 
-            // Floating Glassmorphic Bottom Control Dock
+            // Floating Glassmorphic Bottom Control Dock + concise idle hint
             AnimatedVisibility(
                 visible = state.showControls || !state.isRunning,
                 enter = fadeIn(tween(200)),
@@ -854,20 +902,44 @@ fun PrompterScreenContent(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(
-                        horizontal = 20.dp,
-                        vertical = if (isCompactHeight) 10.dp else 18.dp
+                        horizontal = 16.dp,
+                        vertical = if (isCompactHeight) 8.dp else 16.dp
                     )
             ) {
-                PrompterControlDock(
-                    isRunning = state.isRunning || state.countdownRemaining != null,
-                    trackingMode = state.settings.trackingMode,
-                    mirrorEnabled = state.settings.mirrorHorizontal,
-                    onReset = onReset,
-                    onSwitchMode = onSwitchMode,
-                    onPlayPause = onPlayPause,
-                    onToggleMirror = onToggleMirror,
-                    onOpenSettings = onOpenSettings
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!state.isRunning && state.currentWordIndex < 0 && state.countdownRemaining == null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = ObsidianGlass,
+                            border = BorderStroke(1.dp, HairlineBorder)
+                        ) {
+                            Text(
+                                text = if (state.settings.trackingMode == TrackingMode.VOICE_AI) {
+                                    "Press Play & speak — script follows your voice"
+                                } else {
+                                    "Press Play to auto-scroll at ${state.settings.scrollWpm} WPM"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedSlate,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    PrompterControlDock(
+                        isRunning = state.isRunning || state.countdownRemaining != null,
+                        trackingMode = state.settings.trackingMode,
+                        mirrorEnabled = state.settings.mirrorHorizontal,
+                        onReset = onReset,
+                        onSwitchMode = onSwitchMode,
+                        onPlayPause = onPlayPause,
+                        onToggleMirror = onToggleMirror,
+                        onOpenSettings = onOpenSettings
+                    )
+                }
             }
         }
 
@@ -894,12 +966,14 @@ private fun PrompterTopHud(
     elapsedSeconds: Int,
     trackingMode: TrackingMode,
     isRunning: Boolean,
+    isAtPauseCue: Boolean,
     activeEngineKind: SpeechEngineKind?,
     availability: EngineAvailability,
     audioLevel: Float,
     dimmed: Boolean,
     compact: Boolean,
     onNavigateBack: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val hudAlpha by animateFloatAsState(
@@ -939,9 +1013,11 @@ private fun PrompterTopHud(
         LiveEnginePill(
             trackingMode = trackingMode,
             isRunning = isRunning,
+            isAtPauseCue = isAtPauseCue,
             activeEngineKind = activeEngineKind,
             availability = availability,
-            audioLevel = audioLevel
+            audioLevel = audioLevel,
+            onClick = onOpenSettings
         )
 
         Spacer(modifier = Modifier.weight(1f))
@@ -965,11 +1041,16 @@ private fun PrompterTopHud(
 private fun LiveEnginePill(
     trackingMode: TrackingMode,
     isRunning: Boolean,
+    isAtPauseCue: Boolean,
     activeEngineKind: SpeechEngineKind?,
     availability: EngineAvailability,
-    audioLevel: Float
+    audioLevel: Float,
+    onClick: () -> Unit
 ) {
+    val isPauseGliding = trackingMode == TrackingMode.VOICE_AI && isRunning && isAtPauseCue
+
     val label = when {
+        isPauseGliding -> "Pause · gliding"
         trackingMode == TrackingMode.TIMED_SCROLL -> "Timed"
         activeEngineKind != null -> activeEngineKind.badgeLabel
         availability is EngineAvailability.Ready -> availability.kind.badgeLabel
@@ -979,15 +1060,17 @@ private fun LiveEnginePill(
     }
 
     val accentColor = when {
+        isPauseGliding -> CueGold
         trackingMode == TrackingMode.TIMED_SCROLL -> CueGold
         isRunning -> LiveEmerald
         else -> MutedSlate
     }
 
     Surface(
+        onClick = onClick,
         shape = CircleShape,
         color = ObsidianGlass,
-        border = BorderStroke(1.dp, HairlineBorder)
+        border = BorderStroke(1.dp, if (isPauseGliding) CueGold.copy(alpha = 0.45f) else HairlineBorder)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
@@ -995,7 +1078,7 @@ private fun LiveEnginePill(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (trackingMode == TrackingMode.VOICE_AI && isRunning) {
-                VoicePulseBars(level = audioLevel, color = LiveEmerald)
+                VoicePulseBars(level = audioLevel, color = if (isPauseGliding) CueGold else LiveEmerald)
             } else {
                 Icon(
                     imageVector = if (trackingMode == TrackingMode.VOICE_AI) {
@@ -1011,7 +1094,7 @@ private fun LiveEnginePill(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = WarmIvory
+                color = if (isPauseGliding) CueGold else WarmIvory
             )
         }
     }
@@ -1055,58 +1138,42 @@ private fun PrompterControlDock(
     onOpenSettings: () -> Unit
 ) {
     Surface(
-        shape = CircleShape,
+        shape = RoundedCornerShape(30.dp),
         color = ObsidianGlass,
         border = BorderStroke(1.dp, HairlineBorderStrong),
         shadowElevation = 12.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            androidx.compose.material3.IconButton(onClick = onReset) {
-                Icon(
-                    imageVector = Icons.Rounded.Replay,
-                    contentDescription = "Reset to start",
-                    tint = WarmIvory
-                )
-            }
+            DockActionButton(
+                icon = Icons.Rounded.Replay,
+                label = "Reset",
+                tint = WarmIvory,
+                onClick = onReset
+            )
 
-            Surface(
-                onClick = onSwitchMode,
-                shape = CircleShape,
-                color = ObsidianElevated,
-                border = BorderStroke(1.dp, HairlineBorder)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (trackingMode == TrackingMode.VOICE_AI) {
-                            Icons.Rounded.Mic
-                        } else {
-                            Icons.Rounded.Speed
-                        },
-                        contentDescription = null,
-                        tint = if (trackingMode == TrackingMode.VOICE_AI) LiveEmerald else CueGold,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (trackingMode == TrackingMode.VOICE_AI) "AI Voice" else "Timed",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = WarmIvory
-                    )
-                }
-            }
+            DockActionButton(
+                icon = if (trackingMode == TrackingMode.VOICE_AI) {
+                    Icons.Rounded.Mic
+                } else {
+                    Icons.Rounded.Speed
+                },
+                label = if (trackingMode == TrackingMode.VOICE_AI) "Voice" else "Timed",
+                tint = if (trackingMode == TrackingMode.VOICE_AI) LiveEmerald else CueGold,
+                highlighted = true,
+                onClick = onSwitchMode
+            )
 
             Surface(
                 onClick = onPlayPause,
                 shape = CircleShape,
                 color = CueGold,
-                modifier = Modifier.size(54.dp)
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .size(54.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -1118,23 +1185,97 @@ private fun PrompterControlDock(
                 }
             }
 
-            androidx.compose.material3.IconButton(onClick = onToggleMirror) {
-                Icon(
-                    imageVector = Icons.Rounded.Flip,
-                    contentDescription = "Toggle mirror",
-                    tint = if (mirrorEnabled) CueGold else MutedSlate
-                )
-            }
+            DockActionButton(
+                icon = Icons.Rounded.Flip,
+                label = "Mirror",
+                tint = if (mirrorEnabled) CueGold else MutedSlate,
+                onClick = onToggleMirror
+            )
 
-            androidx.compose.material3.IconButton(onClick = onOpenSettings) {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = "Stage settings",
-                    tint = WarmIvory
-                )
-            }
+            DockActionButton(
+                icon = Icons.Rounded.Tune,
+                label = "Style",
+                tint = WarmIvory,
+                onClick = onOpenSettings
+            )
         }
     }
+}
+
+@Composable
+private fun DockActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    highlighted: Boolean = false,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = if (highlighted) ObsidianElevated else Color.Transparent,
+        border = if (highlighted) BorderStroke(1.dp, HairlineBorder) else null
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = if (tint == MutedSlate) MutedSlate else WarmIvory,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+private fun computeWordTargetY(
+    layout: TextLayoutResult,
+    wordOffsets: IntArray,
+    textLen: Int,
+    wordIndex: Int,
+    lineHeightPx: Float,
+    maxScrollPx: Float
+): Float {
+    if (wordIndex < 0 || wordOffsets.isEmpty() || layout.lineCount == 0) return 0f
+    val idx = wordIndex.coerceIn(0, wordOffsets.lastIndex)
+    val renderedOffset = wordOffsets[idx].coerceIn(0, (textLen - 1).coerceAtLeast(0))
+    val line = layout.getLineForOffset(renderedOffset)
+    val currentLineTarget = PrompterScrollMath.scrollTargetForLine(
+        lineTop = layout.getLineTop(line),
+        lineBottom = layout.getLineBottom(line),
+        lineHeightPx = lineHeightPx,
+        maxScrollPx = maxScrollPx
+    )
+    if (line + 1 >= layout.lineCount) return currentLineTarget
+    val nextLineTarget = PrompterScrollMath.scrollTargetForLine(
+        lineTop = layout.getLineTop(line + 1),
+        lineBottom = layout.getLineBottom(line + 1),
+        lineHeightPx = lineHeightPx,
+        maxScrollPx = maxScrollPx
+    )
+    val lineStart = layout.getLineStart(line)
+    val lineEnd = layout.getLineEnd(line, visibleEnd = true)
+    val firstWord = PrompterScrollMath.findFirstWordAtOrAfterOffset(wordOffsets, lineStart)
+    val lastWord = PrompterScrollMath.findWordIndexAtOffset(
+        wordOffsets,
+        (lineEnd - 1).coerceAtLeast(lineStart)
+    )
+    return PrompterScrollMath.blendSubLineTarget(
+        currentLineTarget = currentLineTarget,
+        nextLineTarget = nextLineTarget,
+        wordIndex = idx,
+        firstWordOnLine = firstWord,
+        lastWordOnLine = lastWord
+    )
 }
 
 private data class StyledScriptResult(

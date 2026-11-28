@@ -388,13 +388,12 @@ private fun EditorToolbar(
             )
             Spacer(modifier = Modifier.weight(1f))
             if (hasBody) {
-                IconButton(onClick = onRequestClear) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteSweep,
-                        contentDescription = "Clear text",
-                        tint = MutedSlate
-                    )
-                }
+                EditorActionChip(
+                    label = "Clear",
+                    icon = Icons.Rounded.DeleteSweep,
+                    tint = SoftCoral,
+                    onClick = onRequestClear
+                )
             }
         }
     }

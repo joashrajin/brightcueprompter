@@ -77,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.brightcue.teleprompter.data.ScriptRepository
@@ -331,7 +332,7 @@ private fun LibraryHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 22.dp, end = 10.dp, top = 16.dp, bottom = 10.dp),
+            .padding(start = 20.dp, end = 10.dp, top = 16.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
@@ -340,7 +341,7 @@ private fun LibraryHeader(
         ) {
             Text(
                 text = "BrightCue",
-                style = MaterialTheme.typography.displaySmall,
+                style = MaterialTheme.typography.displaySmall.copy(fontSize = 26.sp),
                 color = WarmIvory
             )
             Spacer(modifier = Modifier.width(6.dp))
@@ -357,12 +358,31 @@ private fun LibraryHeader(
             onClick = onOpenAiDialog
         )
 
-        IconButton(onClick = onImportScript) {
-            Icon(
-                imageVector = Icons.Rounded.FileOpen,
-                contentDescription = "Import text script",
-                tint = MutedSlate
-            )
+        Spacer(modifier = Modifier.width(6.dp))
+
+        Surface(
+            onClick = onImportScript,
+            shape = CircleShape,
+            color = ObsidianSurface,
+            border = BorderStroke(1.dp, HairlineBorder)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FileOpen,
+                    contentDescription = "Import text script",
+                    tint = WarmIvory,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = "Import",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WarmIvory
+                )
+            }
         }
 
         IconButton(onClick = onToggleSearch) {
@@ -462,15 +482,23 @@ private fun ScriptCard(
                     onClick = onPrompt,
                     shape = CircleShape,
                     color = CueGoldDim,
-                    border = BorderStroke(1.dp, CueGoldBorder),
-                    modifier = Modifier.size(38.dp)
+                    border = BorderStroke(1.dp, CueGoldBorder)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = "Start prompting",
                             tint = CueGold,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Prompt",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = CueGold
                         )
                     }
                 }

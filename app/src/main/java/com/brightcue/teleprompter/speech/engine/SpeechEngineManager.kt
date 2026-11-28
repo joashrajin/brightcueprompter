@@ -45,6 +45,9 @@ class SpeechEngineManager(private val context: Context) {
     private val _availability = MutableStateFlow<EngineAvailability>(EngineAvailability.Checking)
     val availability: StateFlow<EngineAvailability> = _availability.asStateFlow()
 
+    @Volatile
+    private var cachedTierOrder: List<SpeechEngineKind>? = null
+
     private var downloadJob: Job? = null
 
     init {
@@ -69,6 +72,25 @@ class SpeechEngineManager(private val context: Context) {
             FeatureStatus.UNAVAILABLE
         }
         val platformFallback = detectPlatformFallback()
+
+        val tiers = mutableListOf<SpeechEngineKind>()
+        if (mlKitSupported) {
+            if (advancedStatus == FeatureStatus.AVAILABLE) {
+                tiers += SpeechEngineKind.MLKIT_GENAI_ADVANCED
+            }
+            if (basicStatus == FeatureStatus.AVAILABLE) {
+                tiers += SpeechEngineKind.MLKIT_ON_DEVICE_BASIC
+            }
+        }
+        if (platformFallback == SpeechEngineKind.ANDROID_ON_DEVICE) {
+            tiers += SpeechEngineKind.ANDROID_ON_DEVICE
+            if (runCatching { PlatformSpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)) {
+                tiers += SpeechEngineKind.ANDROID_STANDARD
+            }
+        } else if (platformFallback != null) {
+            tiers += platformFallback
+        }
+        cachedTierOrder = tiers
 
         _availability.value = when {
             advancedStatus == FeatureStatus.AVAILABLE ->
@@ -159,7 +181,7 @@ class SpeechEngineManager(private val context: Context) {
     }
 
     fun startListening(): Flow<SpeechEvent> = flow {
-        val tierOrder = buildEngineTierOrder()
+        val tierOrder = cachedTierOrder ?: buildEngineTierOrder().also { cachedTierOrder = it }
         if (tierOrder.isEmpty()) {
             emit(
                 SpeechEvent.Error(
@@ -284,7 +306,6 @@ class SpeechEngineManager(private val context: Context) {
 
             try {
                 client = createMlKitClient(mode)
-                runCatching { client.warmup() }
                 micSource = AudioSource.fromMic()
                 val request = speechRecognizerRequest {
                     audioSource = micSource
@@ -377,7 +398,7 @@ class SpeechEngineManager(private val context: Context) {
                 emit(SpeechEvent.Stopped)
                 return@flow
             }
-            delay(150L)
+            delay(60L)
         }
     }.flowOn(Dispatchers.IO)
 
@@ -394,6 +415,7 @@ class SpeechEngineManager(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOnDevice)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
 
@@ -439,7 +461,7 @@ class SpeechEngineManager(private val context: Context) {
                         PlatformSpeechRecognizer.ERROR_NO_MATCH,
                         PlatformSpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                             consecutiveErrors = 0
-                            scheduleRestart(150L)
+                            scheduleRestart(60L)
                         }
 
                         PlatformSpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
@@ -504,7 +526,7 @@ class SpeechEngineManager(private val context: Context) {
                     if (!text.isNullOrBlank()) {
                         trySend(SpeechEvent.FinalTranscript(text))
                     }
-                    scheduleRestart(120L)
+                    scheduleRestart(50L)
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {

@@ -35,6 +35,29 @@ class ScriptAlignerTest {
     }
 
     @Test
+    fun `partial mid-word prefix matches immediately without waiting for whole word`() {
+        val aligner = ScriptAligner(sampleScript)
+
+        val prefix1 = aligner.onTranscript("good morning every", isFinal = false)
+        assertTrue(prefix1.matched)
+        assertEquals(2, prefix1.currentWordIndex)
+
+        aligner.onTranscript("and thank you for being here today", isFinal = true)
+        val prefix2 = aligner.onTranscript("today we introduc", isFinal = false)
+        assertTrue(prefix2.matched)
+        assertEquals(12, prefix2.currentWordIndex)
+    }
+
+    @Test
+    fun `isPauseCueImmediatelyAfter detects pause cue before next paragraph`() {
+        val aligner = ScriptAligner(sampleScript)
+        // Word 9 is "today." right before [PAUSE]
+        assertFalse(aligner.isPauseCueImmediatelyAfter(8))
+        assertTrue(aligner.isPauseCueImmediatelyAfter(9))
+        assertFalse(aligner.isPauseCueImmediatelyAfter(10))
+    }
+
+    @Test
     fun `ad-lib speech holds position steady without false jumps`() {
         val aligner = ScriptAligner(sampleScript)
         aligner.onTranscript("good morning everyone", isFinal = true)
@@ -81,16 +104,21 @@ class ScriptAlignerTest {
     }
 
     @Test
-    fun `intentional skip requires multi-word match while stray common word does not jump`() {
+    fun `distinctive single word catches up within 5 words while stray stop word does not jump`() {
         val aligner = ScriptAligner(
             "We start with the main idea and move into the second chapter of our story today."
         )
         aligner.onTranscript("we start with", isFinal = true)
         assertEquals(2, aligner.currentWordIndex)
 
-        // Single stray "the" far ahead (>3 words away) must not jump to "the second"
+        // Single stray "the" far ahead (>2 words away) matches nearby index 3, never index 9
         val stray = aligner.onTranscript("the", isFinal = false)
         assertTrue(stray.currentWordIndex <= 3)
+
+        // Distinctive word "idea" (step 2 -> within 5) catches up cleanly
+        val distinctive = aligner.onTranscript("idea", isFinal = true)
+        assertTrue(distinctive.matched)
+        assertEquals(5, distinctive.currentWordIndex)
 
         // Explicit 2+ word skip lands accurately on "second chapter"
         val skip = aligner.onTranscript("second chapter", isFinal = true)

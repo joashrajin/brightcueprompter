@@ -38,20 +38,20 @@ class PrompterScrollMathTest {
         val early = PrompterScrollMath.blendSubLineTarget(
             currentLineTarget = 100f,
             nextLineTarget = 200f,
-            wordIndex = 1,
+            wordIndex = 0,
             firstWordOnLine = 0,
-            lastWordOnLine = 5
+            lastWordOnLine = 10
         )
         assertEquals(100f, early, 0.01f)
 
         val late = PrompterScrollMath.blendSubLineTarget(
             currentLineTarget = 100f,
             nextLineTarget = 200f,
-            wordIndex = 5,
+            wordIndex = 10,
             firstWordOnLine = 0,
-            lastWordOnLine = 5
+            lastWordOnLine = 10
         )
-        assertEquals(145f, late, 0.01f)
+        assertEquals(162f, late, 0.01f)
     }
 
     @Test
@@ -77,6 +77,24 @@ class PrompterScrollMathTest {
     }
 
     @Test
+    fun `pauseCreepPixelsPerSecond stays very slow and bounded`() {
+        assertEquals(10f, PrompterScrollMath.pauseCreepPixelsPerSecond(30f), 0.01f)
+        assertEquals(24f, PrompterScrollMath.pauseCreepPixelsPerSecond(160f), 0.01f)
+        assertEquals(18f, PrompterScrollMath.pauseCreepPixelsPerSecond(75f), 0.01f)
+    }
+
+    @Test
+    fun `voiceActivityLeadPixelsPerSecond returns gentle bounded lead speed`() {
+        val lead = PrompterScrollMath.voiceActivityLeadPixelsPerSecond(
+            totalTextHeightPx = 2100f,
+            lineHeightPx = 100f,
+            wordCount = 150,
+            wpm = 150
+        )
+        assertEquals((2000f / 60f) * 0.50f, lead, 0.05f)
+    }
+
+    @Test
     fun `findFirstWordAtOrAfterOffset anchors cleanly to line start`() {
         val offsets = intArrayOf(0, 6, 12, 20, 26)
         assertEquals(2, PrompterScrollMath.findFirstWordAtOrAfterOffset(offsets, 10))
@@ -90,7 +108,7 @@ class PrompterScrollMathTest {
         repeat(60) {
             pos = PrompterScrollMath.dampedStep(pos, 500f, dtSeconds = 1f / 60f)
         }
-        assertTrue(pos > 495f)
+        assertTrue(pos > 499f)
         assertEquals(500f, PrompterScrollMath.dampedStep(499.5f, 500f, dtSeconds = 1f / 60f), 0.001f)
     }
 }

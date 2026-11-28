@@ -39,6 +39,8 @@ data class PrompterUiState(
     val elapsedSeconds: Int = 0,
     val audioLevel: Float = 0f,
     val isFinished: Boolean = false,
+    val isAtPauseCue: Boolean = false,
+    val lastVoiceActivityMs: Long = 0L,
     val statusMessage: String? = null,
     val hudBannerMessage: String? = null,
     val showControls: Boolean = true,
@@ -170,6 +172,8 @@ class PrompterViewModel(
                 progressFraction = 0f,
                 elapsedSeconds = 0,
                 isFinished = false,
+                isAtPauseCue = false,
+                lastVoiceActivityMs = 0L,
                 statusMessage = null,
                 showControls = true,
                 resetGeneration = it.resetGeneration + 1
@@ -196,22 +200,26 @@ class PrompterViewModel(
 
     fun onManualWordAnchor(wordIndex: Int) {
         val update = aligner.jumpToWord(wordIndex)
+        val atCue = aligner.isPauseCueImmediatelyAfter(update.currentWordIndex)
         _uiState.update {
             it.copy(
                 currentWordIndex = update.currentWordIndex,
                 progressFraction = update.progressFraction,
-                isFinished = update.isFinished
+                isFinished = update.isFinished,
+                isAtPauseCue = atCue
             )
         }
     }
 
     fun onTimedScrollSync(wordIndex: Int, progressFraction: Float, reachedEnd: Boolean) {
         val update = aligner.jumpToWord(wordIndex)
+        val atCue = aligner.isPauseCueImmediatelyAfter(update.currentWordIndex)
         _uiState.update {
             it.copy(
                 currentWordIndex = update.currentWordIndex,
                 progressFraction = progressFraction.coerceIn(0f, 1f),
-                isFinished = reachedEnd || update.isFinished
+                isFinished = reachedEnd || update.isFinished,
+                isAtPauseCue = atCue
             )
         }
         if (reachedEnd) {
@@ -304,11 +312,13 @@ class PrompterViewModel(
                 }
 
                 is SpeechEvent.PartialTranscript -> {
+                    _uiState.update { it.copy(lastVoiceActivityMs = System.currentTimeMillis()) }
                     val update = aligner.onTranscript(event.text, isFinal = false)
                     applyAlignmentUpdate(update)
                 }
 
                 is SpeechEvent.FinalTranscript -> {
+                    _uiState.update { it.copy(lastVoiceActivityMs = System.currentTimeMillis()) }
                     val update = aligner.onTranscript(event.text, isFinal = true)
                     applyAlignmentUpdate(update)
                 }
@@ -316,7 +326,12 @@ class PrompterViewModel(
                 is SpeechEvent.AudioLevel -> {
                     _uiState.update {
                         val smoothed = (it.audioLevel * 0.35f) + (event.normalizedLevel * 0.65f)
-                        it.copy(audioLevel = smoothed)
+                        val voiceTime = if (event.normalizedLevel >= 0.14f) {
+                            System.currentTimeMillis()
+                        } else {
+                            it.lastVoiceActivityMs
+                        }
+                        it.copy(audioLevel = smoothed, lastVoiceActivityMs = voiceTime)
                     }
                 }
 
@@ -336,11 +351,13 @@ class PrompterViewModel(
 
     private fun applyAlignmentUpdate(update: AlignmentUpdate) {
         if (!update.matched && _uiState.value.currentWordIndex == update.currentWordIndex) return
+        val atCue = aligner.isPauseCueImmediatelyAfter(update.currentWordIndex)
         _uiState.update {
             it.copy(
                 currentWordIndex = update.currentWordIndex,
                 progressFraction = update.progressFraction,
-                isFinished = update.isFinished
+                isFinished = update.isFinished,
+                isAtPauseCue = atCue
             )
         }
         if (update.isFinished && finishStopJob == null) {

@@ -5,7 +5,8 @@ import kotlin.math.exp
 
 /**
  * Pure geometry and smoothing calculations for teleprompter auto-scrolling,
- * manual drag re-anchoring, and WPM-calibrated continuous scrolling.
+ * manual drag re-anchoring, voice-activity micro-lead, slow pause-cue glide,
+ * and WPM-calibrated continuous scrolling.
  */
 object PrompterScrollMath {
 
@@ -26,8 +27,8 @@ object PrompterScrollMath {
     }
 
     /**
-     * Gently looks ahead toward the next line once the speaker passes the first 40% of the
-     * current line, avoiding abrupt jumps at line wraps.
+     * Gently looks ahead toward the next line once the speaker passes the first 15% of the
+     * current line, keeping upcoming text gliding smoothly into view ahead of the voice.
      */
     fun blendSubLineTarget(
         currentLineTarget: Float,
@@ -39,8 +40,8 @@ object PrompterScrollMath {
         if (nextLineTarget <= currentLineTarget) return currentLineTarget
         val span = (lastWordOnLine - firstWordOnLine).coerceAtLeast(1)
         val lineProgress = ((wordIndex - firstWordOnLine).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-        if (lineProgress <= 0.4f) return currentLineTarget
-        val lookaheadFactor = ((lineProgress - 0.4f) / 0.6f) * 0.45f
+        if (lineProgress <= 0.15f) return currentLineTarget
+        val lookaheadFactor = ((lineProgress - 0.15f) / 0.85f) * 0.62f
         return currentLineTarget + (nextLineTarget - currentLineTarget) * lookaheadFactor
     }
 
@@ -62,6 +63,35 @@ object PrompterScrollMath {
         val scrollableTextHeight = (totalTextHeightPx - lineHeightPx).coerceAtLeast(lineHeightPx)
         val basePxPerSec = scrollableTextHeight / estimatedDurationSec
         return if (onCueLine) basePxPerSec * 0.45f else basePxPerSec
+    }
+
+    /**
+     * Very slow, calm glide speed (10–24 px/s) used when Voice AI reaches a [PAUSE] / [BEAT]
+     * cue so the stage creeps smoothly across the gap without freezing or lurching.
+     */
+    fun pauseCreepPixelsPerSecond(lineHeightPx: Float): Float {
+        if (lineHeightPx <= 0f) return 12f
+        return (lineHeightPx * 0.24f).coerceIn(10f, 24f)
+    }
+
+    /**
+     * Gentle bounded micro-lead speed while live voice audio is detected between ASR partials.
+     */
+    fun voiceActivityLeadPixelsPerSecond(
+        totalTextHeightPx: Float,
+        lineHeightPx: Float,
+        wordCount: Int,
+        wpm: Int
+    ): Float {
+        val base = timedPixelsPerSecond(
+            totalTextHeightPx = totalTextHeightPx,
+            lineHeightPx = lineHeightPx,
+            wordCount = wordCount,
+            wpm = wpm,
+            onCueLine = false
+        )
+        if (base <= 0f) return 0f
+        return (base * 0.50f).coerceIn(10f, 90f)
     }
 
     /**
@@ -112,7 +142,7 @@ object PrompterScrollMath {
         current: Float,
         target: Float,
         dtSeconds: Float,
-        speed: Float = 8.5f
+        speed: Float = 13.5f
     ): Float {
         val diff = target - current
         if (abs(diff) < 0.75f) return target

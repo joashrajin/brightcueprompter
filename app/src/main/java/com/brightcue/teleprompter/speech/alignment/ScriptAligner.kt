@@ -13,13 +13,21 @@ data class AlignmentUpdate(
 
 /**
  * Stateful, fuzzy sliding-window aligner that maps live ASR transcripts (partial and final)
- * onto tokenized script words while ignoring cues like [PAUSE], filtering verbal fillers,
- * and holding steady during ad-libs.
+ * onto tokenized script words while detecting upcoming [PAUSE]/[BEAT] cues, filtering
+ * verbal fillers, and supporting mid-word partial prefix matching for low-latency tracking.
  */
 class ScriptAligner(scriptBody: String) {
 
     val tokens: List<ScriptToken> = ScriptTokenizer.tokenize(scriptBody)
     val wordTokens: List<ScriptToken> = tokens.filter { it.kind == TokenKind.WORD }
+
+    private val wordToTokenPos: IntArray = IntArray(wordTokens.size).also { map ->
+        for ((tokenIdx, token) in tokens.withIndex()) {
+            if (token.kind == TokenKind.WORD && token.wordIndex in map.indices) {
+                map[token.wordIndex] = tokenIdx
+            }
+        }
+    }
 
     var currentWordIndex: Int = -1
         private set
@@ -40,6 +48,13 @@ class ScriptAligner(scriptBody: String) {
     fun reset() {
         currentWordIndex = -1
         confirmedWordIndex = -1
+    }
+
+    fun isPauseCueImmediatelyAfter(wordIndex: Int): Boolean {
+        if (wordIndex < 0 || wordIndex >= wordTokens.lastIndex) return false
+        val tokenPos = wordToTokenPos.getOrNull(wordIndex) ?: return false
+        val nextToken = tokens.getOrNull(tokenPos + 1) ?: return false
+        return nextToken.kind == TokenKind.CUE
     }
 
     fun jumpToWord(wordIndex: Int): AlignmentUpdate {
@@ -85,7 +100,8 @@ class ScriptAligner(scriptBody: String) {
             anchor = anchor,
             searchStart = searchStart,
             searchEnd = searchEnd,
-            minN = 1
+            minN = 1,
+            allowLastWordPrefix = !isFinal
         )
 
         // Fallback: tolerate 1 trailing misheard ASR word if a strong 2+ word match ends right before it
@@ -96,7 +112,8 @@ class ScriptAligner(scriptBody: String) {
                 anchor = anchor,
                 searchStart = searchStart,
                 searchEnd = searchEnd,
-                minN = 2
+                minN = 2,
+                allowLastWordPrefix = false
             )
         }
 
@@ -122,7 +139,8 @@ class ScriptAligner(scriptBody: String) {
         anchor: Int,
         searchStart: Int,
         searchEnd: Int,
-        minN: Int
+        minN: Int,
+        allowLastWordPrefix: Boolean
     ): Int {
         val maxN = min(4, spokenEndExclusive)
         if (maxN < minN) return -1
@@ -134,10 +152,17 @@ class ScriptAligner(scriptBody: String) {
             val step = endIdx - anchor
             if (step <= 0) continue
 
+            val targetEndWord = wordTokens[endIdx].normalized
+            val singleWordMaxStep = if (targetEndWord.length >= 4 && targetEndWord !in STOP_WORDS) {
+                DISTINCTIVE_SINGLE_WORD_MAX_STEP
+            } else {
+                STOP_WORD_MAX_STEP
+            }
+
             val requiredMinN = max(
                 minN,
                 when {
-                    step <= SINGLE_WORD_MAX_STEP -> 1
+                    step <= singleWordMaxStep -> 1
                     step <= BIGRAM_MAX_STEP -> 2
                     else -> 3
                 }
@@ -152,9 +177,11 @@ class ScriptAligner(scriptBody: String) {
                 var totalSimilarity = 0
 
                 for (offset in 0 until n) {
+                    val isTrailingPartialWord = allowLastWordPrefix && offset == n - 1
                     val sim = wordSimilarity(
                         spoken = spoken[spokenStart + offset],
-                        target = wordTokens[scriptStart + offset].normalized
+                        target = wordTokens[scriptStart + offset].normalized,
+                        allowPrefix = isTrailingPartialWord
                     )
                     if (sim <= 0) {
                         allMatched = false
@@ -176,19 +203,27 @@ class ScriptAligner(scriptBody: String) {
         return bestEndIndex
     }
 
-    private fun wordSimilarity(spoken: String, target: String): Int {
+    private fun wordSimilarity(
+        spoken: String,
+        target: String,
+        allowPrefix: Boolean
+    ): Int {
         if (spoken == target) return 20
+        if (allowPrefix && spoken.length >= 3 && target.startsWith(spoken)) {
+            return 16
+        }
         val maxLen = max(spoken.length, target.length)
         val allowedDist = when {
             maxLen <= 3 -> 0
-            maxLen <= 6 -> 1
-            else -> 2
+            maxLen <= 5 -> 1
+            maxLen <= 8 -> 2
+            else -> 3
         }
         if (allowedDist == 0 || abs(spoken.length - target.length) > allowedDist) {
             return 0
         }
         val dist = levenshtein(spoken, target)
-        return if (dist <= allowedDist) (14 - dist * 4).coerceAtLeast(4) else 0
+        return if (dist <= allowedDist) (14 - dist * 3).coerceAtLeast(4) else 0
     }
 
     private fun levenshtein(a: String, b: String): Int {
@@ -214,9 +249,14 @@ class ScriptAligner(scriptBody: String) {
     }
 
     companion object {
-        private const val SINGLE_WORD_MAX_STEP = 3
+        private const val STOP_WORD_MAX_STEP = 2
+        private const val DISTINCTIVE_SINGLE_WORD_MAX_STEP = 5
         private const val BIGRAM_MAX_STEP = 12
         private const val MAX_LOOKAHEAD_WORDS = 24
         private val FILLER_WORDS = setOf("um", "uh", "uhh", "umm", "er", "ah")
+        private val STOP_WORDS = setOf(
+            "the", "and", "for", "that", "with", "this", "from",
+            "have", "your", "you", "are", "was", "not", "but"
+        )
     }
 }
