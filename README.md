@@ -1,10 +1,10 @@
 # BrightCue
 
-**BrightCue** is a minimal, studio-grade Android smart teleprompter powered by on-device AI speech tracking.
+**BrightCue** is a minimal, studio-grade Android smart teleprompter with AI speech tracking that runs on-device where supported.
 
 ## Highlights
 
-- **Tiered On-Device AI Speech Tracking**:
+- **Tiered Speech Tracking** (on-device first; the system fallback may use cloud processing):
   1. **ML Kit GenAI Speech Recognition (`MODE_ADVANCED`)** — Gemini Nano via Android AICore on compatible flagship hardware for high-accuracy, low-latency continuous streaming.
   2. **ML Kit On-Device Speech (`MODE_BASIC`)** — Reactive local streaming acoustic recognition.
   3. **Android On-Device `SpeechRecognizer`** — Platform offline recognizer (Android 12+).

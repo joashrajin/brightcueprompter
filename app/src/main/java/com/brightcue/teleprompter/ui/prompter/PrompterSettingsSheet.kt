@@ -345,9 +345,9 @@ private fun AiDiagnosticCard(
                     )
                     Text(
                         text = if (availability.kind.isOnDevice) {
-                            "Active and running locally with zero audio leaving your device."
+                            "Runs on your device. If it can't start, BrightCue may switch to system speech, which can send audio to your speech provider. The stage label shows which is active."
                         } else {
-                            "Using system speech fallback. Switch to Timed mode anytime for deterministic pacing."
+                            "Using system speech, which can send audio to your speech provider. Timed mode needs no microphone."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MutedSlate

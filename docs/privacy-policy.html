@@ -56,10 +56,10 @@
   <main>
     <div class="brand">BrightCue <span class="dot"></span></div>
     <h1>Privacy Policy</h1>
-    <div class="updated">Last updated: November 28, 2026</div>
+    <div class="updated">Last updated: November 29, 2026</div>
 
     <p>
-      BrightCue is an Android smart teleprompter designed around local, on-device processing.
+      BrightCue is an Android smart teleprompter that uses on-device speech recognition where your device supports it.
       Your scripts and your voice belong to you.
     </p>
 
@@ -68,7 +68,7 @@
       <li><strong>Voice AI mode</strong> requests Android <code>RECORD_AUDIO</code> permission solely to follow your spoken position in your script in real time.</li>
       <li>BrightCue does <strong>not</strong> record, save, or upload audio files to BrightCue servers.</li>
       <li>On compatible devices running ML Kit GenAI (Gemini Nano via Android AICore) or Android on-device speech recognition, audio is processed locally on your device.</li>
-      <li>On devices where hardware on-device speech recognition is unavailable, Android's system speech recognition service may process audio according to your device's system speech provider settings, or you can use <strong>Timed Scroll</strong> mode with no microphone access required.</li>
+      <li>If on-device speech recognition is unavailable or cannot start, BrightCue may switch to Android's system speech recognition service. That service may send audio off your device, according to your speech provider's settings and privacy terms. The label on the prompter screen shows which engine is active. You can instead use <strong>Timed Scroll</strong> mode with no microphone access required.</li>
     </ul>
 
     <h2>2. Scripts &amp; Settings Storage</h2>
