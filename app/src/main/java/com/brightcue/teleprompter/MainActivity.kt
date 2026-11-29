@@ -1,10 +1,12 @@
 package com.brightcue.teleprompter
 
+import android.content.ContentResolver
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -27,7 +29,12 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         appContainer = (application as BrightCueApplication).container
-        handleIncomingIntent(intent)
+        // A recreated activity (rotation, process restore) or a relaunch from Recents
+        // still carries the original intent, which has already been imported.
+        val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromHistory) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             BrightCueTheme {
@@ -110,7 +117,16 @@ class MainActivity : ComponentActivity() {
 
     private fun importFromUri(uri: Uri, fallbackTitle: String? = null) {
         lifecycleScope.launch {
-            val parsed = ScriptDocumentParser.parseUri(this@MainActivity, uri) ?: return@launch
+            // Only content URIs: a file path could point at this app's own private data.
+            val parsed = if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
+                ScriptDocumentParser.parseUri(this@MainActivity, uri)
+            } else {
+                null
+            }
+            if (parsed == null) {
+                Toast.makeText(this@MainActivity, R.string.import_failed, Toast.LENGTH_LONG).show()
+                return@launch
+            }
             appContainer.incomingShareController.submit(
                 title = parsed.title.ifBlank { fallbackTitle.orEmpty() },
                 body = parsed.body

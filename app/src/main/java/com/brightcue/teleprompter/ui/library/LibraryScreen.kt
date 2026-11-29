@@ -658,7 +658,7 @@ private fun AiEngineStatusDialog(
         },
         title = {
             Text(
-                text = "On-Device Speech AI",
+                text = "Speech Tracking",
                 style = MaterialTheme.typography.titleLarge
             )
         },
@@ -677,9 +677,9 @@ private fun AiEngineStatusDialog(
                         )
                         Text(
                             text = if (availability.kind.isOnDevice) {
-                                "Audio is processed locally on your device for instant, private teleprompter tracking with zero cloud latency."
+                                "This engine runs on your device. If it can't start, BrightCue may switch to system speech, which can send audio to your speech provider."
                             } else {
-                                "Hardware on-device GenAI is unavailable on this device, so BrightCue uses the system speech engine with Timed Scroll always available."
+                                "BrightCue is set to use system speech, which can send audio to your speech provider. Timed Scroll needs no microphone."
                             }
                         )
                     }

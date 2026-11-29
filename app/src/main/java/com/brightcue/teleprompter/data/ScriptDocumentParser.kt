@@ -60,15 +60,20 @@ object ScriptDocumentParser {
     private val ITALIC_UNDERSCORE_REGEX = Regex("""(?<!\w)_([^_\n]+?)_(?!\w)""")
     private val MULTI_BLANK_LINES_REGEX = Regex("""\n{3,}""")
 
+    /** Returns null for any file that cannot be opened, read, or understood. */
     suspend fun parseUri(context: Context, uri: Uri): ImportedScript? = withContext(Dispatchers.IO) {
+        runCatching { readAndParse(context, uri) }.getOrNull()
+    }
+
+    private fun readAndParse(context: Context, uri: Uri): ImportedScript? {
         val resolver = context.contentResolver
         val displayName = resolveDisplayName(context, uri)
         val mimeType = resolver.getType(uri)
         val bytes = resolver.openInputStream(uri)?.use { input ->
             readBoundedBytes(input, MAX_FILE_BYTES)
-        } ?: return@withContext null
+        } ?: return null
 
-        parseBytes(
+        return parseBytes(
             bytes = bytes,
             fileName = displayName ?: uri.lastPathSegment,
             mimeType = mimeType
@@ -87,7 +92,8 @@ object ScriptDocumentParser {
         val isZip = startsWith(bytes, ZIP_MAGIC)
 
         if (isZip) {
-            return parseDocx(bytes, fileName)
+            // A truncated or damaged archive throws while being unzipped.
+            return runCatching { parseDocx(bytes, fileName) }.getOrNull()
         }
         if (lowerMime == MIME_DOCX || lowerName.endsWith(".docx")) {
             return null

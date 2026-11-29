@@ -37,14 +37,14 @@ Output bundle: `app/build/outputs/bundle/release/app-release.aab`
 ## 4. Store Listing Copy
 
 - **App name**: `BrightCue Teleprompter`
-- **Short description** (75 chars):
-  `Smart on-device AI teleprompter that follows your voice with zero clutter.`
+- **Short description** (under 80 chars):
+  `Smart AI teleprompter that follows your voice, with zero clutter.`
 - **Full description**:
   ```text
   BrightCue is a minimal, studio-grade teleprompter built for creators, keynote speakers, and on-camera presenters.
 
-  VOICE-TRACKED ON-DEVICE AI
-  • Powered by ML Kit GenAI (Gemini Nano via AICore) on compatible devices, with automatic on-device speech recognition fallback.
+  VOICE-TRACKED SCROLLING
+  • Uses on-device speech recognition (including Gemini Nano via AICore) on compatible devices. Otherwise it may use your system speech service, which can process audio off your device.
   • Tracks your natural speaking pace, holds steady when you pause or ad-lib, and snaps cleanly if you skip ahead.
   • Switch anytime to smooth WPM-calibrated Timed Scroll—no microphone required.
 
@@ -61,7 +61,9 @@ Output bundle: `app/build/outputs/bundle/release/app-release.aab`
 - **Application ID**: `com.brightcue.teleprompter`
 - **Data Safety**:
   - No account creation required.
-  - Scripts and preferences stay on-device; microphone audio is never stored or uploaded by BrightCue.
+  - Scripts and preferences are stored in app-private storage. Android cloud backup and device-to-device transfer include them.
+  - BrightCue does not itself store or upload microphone audio. The system speech fallback may process audio off the device.
+  - Check these points against Google's current Data safety definitions before answering the form.
   - Note that Google Play Services / ML Kit may use standard diagnostic/model-delivery telemetry when checking or downloading on-device speech models.
 - **Store Graphics Ready (`store-assets/`)**:
   - App icon (`512 × 512 px` PNG): `store-assets/app-icon-512.png`
