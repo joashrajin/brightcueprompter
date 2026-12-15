@@ -10,6 +10,8 @@
   3. **Android On-Device `SpeechRecognizer`** — Platform offline recognizer (Android 12+).
   4. **System Speech Fallback & Timed Scroll** — Guaranteed readiness on every Android device (`minSdk 26+`).
 - **Smart Fuzzy Script Aligner**: Sliding-window n-gram + Levenshtein aligner that tracks partial/final ASR transcripts, handles hyphenated compounds & fillers, ignores `[PAUSE]` / `[BEAT]` cues, holds steady during ad-libs, and snaps when you skip ahead.
+- **Device-Optimized Speech Modes**: Auto-selects **Handheld** (phone) or **Lectern** (tablet podium with large text, centered column, quick `A-`/`A+` sizing, and a clear podium clock), plus **Camera Rig** mode with beam-splitter mirror and countdown.
+- **Speech Pacing Timer**: Live elapsed time, WPM-blended estimated remaining time, and optional speech target duration with pace indicator and subtle warning/overtime alerts.
 - **Studio Obsidian UI**: OLED-dark Jetpack Compose interface with Warm Cue Gold eye-line guide, adaptive landscape tripod layout, live 5-bar voice pulse meter, beam-splitter horizontal mirroring, countdown timer, and instant touch-drag re-anchoring.
 - **Creator Workflow**: Import `.docx`, `.md`, or `.txt` scripts (in-app file picker, **Share**, or **Open With**), and control playback or WPM speed hands-free with volume buttons or a Bluetooth clicker.
 

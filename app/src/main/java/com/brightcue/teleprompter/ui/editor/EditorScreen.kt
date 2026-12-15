@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -171,13 +172,19 @@ fun EditorScreenContent(
             )
         }
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(bottom = innerPadding.calculateBottomPadding())
+                .padding(bottom = innerPadding.calculateBottomPadding()),
+            contentAlignment = Alignment.TopCenter
         ) {
-            EditorTopBar(
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 840.dp)
+            ) {
+                EditorTopBar(
                 wordCount = state.wordCount,
                 formattedDuration = state.formattedDuration,
                 canPrompt = state.body.isNotBlank(),
@@ -237,7 +244,7 @@ fun EditorScreenContent(
                         Box {
                             if (bodyFieldValue.text.isEmpty()) {
                                 Text(
-                                    text = "Write or paste your script here.\n\nTip: Insert [PAUSE] or [BEAT] cues for natural breathing moments on camera.",
+                                    text = "Write or paste your script here.\n\nTip: Insert [PAUSE] or [BEAT] cues for natural breathing moments on stage or on camera.",
                                     style = MaterialTheme.typography.bodyLarge.copy(
                                         fontSize = 18.sp,
                                         lineHeight = 28.sp
@@ -250,6 +257,7 @@ fun EditorScreenContent(
                     }
                 )
             }
+        }
         }
     }
 

@@ -3,10 +3,10 @@ package com.brightcue.teleprompter.ui.prompter
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,13 +32,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.brightcue.teleprompter.data.model.PrompterSettings
+import com.brightcue.teleprompter.data.model.StageMode
 import com.brightcue.teleprompter.speech.engine.EngineAvailability
 import com.brightcue.teleprompter.ui.theme.CueGold
 import com.brightcue.teleprompter.ui.theme.CueGoldBorder
@@ -49,17 +52,20 @@ import com.brightcue.teleprompter.ui.theme.MutedSlate
 import com.brightcue.teleprompter.ui.theme.ObsidianBg
 import com.brightcue.teleprompter.ui.theme.ObsidianElevated
 import com.brightcue.teleprompter.ui.theme.ObsidianSurface
-import com.brightcue.teleprompter.ui.theme.SpokenSlate
 import com.brightcue.teleprompter.ui.theme.WarmIvory
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrompterSettingsSheet(
     settings: PrompterSettings,
+    resolvedMode: StageMode,
+    isTabletDevice: Boolean,
     engineAvailability: EngineAvailability,
+    onStageModeChange: (StageMode) -> Unit,
+    onTargetDurationChange: (Int) -> Unit,
     onFontSizeChange: (Float) -> Unit,
     onLineHeightChange: (Float) -> Unit,
     onHorizontalMarginChange: (Float) -> Unit,
@@ -68,11 +74,14 @@ fun PrompterSettingsSheet(
     onCountdownChange: (Int) -> Unit,
     onUseSerifChange: (Boolean) -> Unit,
     onMirrorChange: (Boolean) -> Unit,
+    onResetModeDefaults: () -> Unit,
     onDownloadAi: () -> Unit,
     onRefreshAi: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val activeProfile = settings.profileFor(resolvedMode)
+    val stageModes = StageMode.entries
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -95,43 +104,80 @@ fun PrompterSettingsSheet(
                 color = WarmIvory
             )
 
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SegmentedOptionRow(
+                    label = "Stage Mode",
+                    options = listOf("Auto", "Handheld", "Lectern", "Camera"),
+                    selectedIndex = stageModes.indexOf(settings.stageMode).coerceAtLeast(0),
+                    onSelect = { idx -> onStageModeChange(stageModes[idx]) }
+                )
+                Text(
+                    text = if (settings.stageMode == StageMode.AUTO) {
+                        "Auto selects ${if (isTabletDevice) "Lectern" else "Handheld"} for this screen (${resolvedMode.description})."
+                    } else {
+                        settings.stageMode.description
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedSlate
+                )
+            }
+
+            TargetDurationSection(
+                targetMinutes = settings.targetDurationMinutes,
+                onTargetDurationChange = onTargetDurationChange
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${resolvedMode.displayName} Appearance",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = WarmIvory
+                )
+                TextButton(
+                    onClick = onResetModeDefaults,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Reset defaults",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = CueGold
+                    )
+                }
+            }
+
             SettingSliderRow(
                 label = "Text Size",
-                valueLabel = "${settings.fontSizeSp.roundToInt()} sp",
-                value = settings.fontSizeSp,
+                valueLabel = "${activeProfile.fontSizeSp.roundToInt()} sp",
+                value = activeProfile.fontSizeSp,
                 valueRange = PrompterSettings.MIN_FONT_SIZE_SP..PrompterSettings.MAX_FONT_SIZE_SP,
                 onValueChange = onFontSizeChange
             )
 
             SettingSliderRow(
                 label = "Line Spacing",
-                valueLabel = String.format(Locale.US, "%.2fx", settings.lineHeightMultiplier),
-                value = settings.lineHeightMultiplier,
+                valueLabel = String.format(Locale.US, "%.2fx", activeProfile.lineHeightMultiplier),
+                value = activeProfile.lineHeightMultiplier,
                 valueRange = PrompterSettings.MIN_LINE_HEIGHT..PrompterSettings.MAX_LINE_HEIGHT,
                 onValueChange = onLineHeightChange
             )
 
             SettingSliderRow(
                 label = "Side Margins",
-                valueLabel = "${settings.horizontalMarginDp.roundToInt()} dp",
-                value = settings.horizontalMarginDp,
+                valueLabel = "${activeProfile.horizontalMarginDp.roundToInt()} dp",
+                value = activeProfile.horizontalMarginDp,
                 valueRange = PrompterSettings.MIN_MARGIN_DP..PrompterSettings.MAX_MARGIN_DP,
                 onValueChange = onHorizontalMarginChange
-            )
-
-            SettingSliderRow(
-                label = "Timed Speed",
-                valueLabel = "${settings.scrollWpm} WPM",
-                value = settings.scrollWpm.toFloat(),
-                valueRange = PrompterSettings.MIN_WPM.toFloat()..PrompterSettings.MAX_WPM.toFloat(),
-                onValueChange = { onScrollWpmChange(it.roundToInt()) }
             )
 
             SegmentedOptionRow(
                 label = "Eye-Line Position",
                 options = PrompterSettings.EYE_LINE_PRESETS.map { it.first },
                 selectedIndex = PrompterSettings.EYE_LINE_PRESETS.indexOfFirst {
-                    abs(it.second - settings.eyeLineFraction) < 0.04f
+                    abs(it.second - activeProfile.eyeLineFraction) < 0.05f
                 }.let { if (it < 0) 1 else it },
                 onSelect = { idx ->
                     onEyeLineChange(PrompterSettings.EYE_LINE_PRESETS[idx].second)
@@ -141,18 +187,11 @@ fun PrompterSettingsSheet(
             SegmentedOptionRow(
                 label = "Countdown",
                 options = PrompterSettings.COUNTDOWN_PRESETS.map { if (it == 0) "Off" else "${it}s" },
-                selectedIndex = PrompterSettings.COUNTDOWN_PRESETS.indexOf(settings.countdownSeconds)
+                selectedIndex = PrompterSettings.COUNTDOWN_PRESETS.indexOf(activeProfile.countdownSeconds)
                     .coerceAtLeast(0),
                 onSelect = { idx ->
                     onCountdownChange(PrompterSettings.COUNTDOWN_PRESETS[idx])
                 }
-            )
-
-            SegmentedOptionRow(
-                label = "Typeface",
-                options = listOf("Sans", "Serif"),
-                selectedIndex = if (settings.useSerifFont) 1 else 0,
-                onSelect = { idx -> onUseSerifChange(idx == 1) }
             )
 
             Surface(
@@ -179,7 +218,7 @@ fun PrompterSettingsSheet(
                         )
                     }
                     Switch(
-                        checked = settings.mirrorHorizontal,
+                        checked = activeProfile.mirrorHorizontal,
                         onCheckedChange = onMirrorChange,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = ObsidianBg,
@@ -191,12 +230,91 @@ fun PrompterSettingsSheet(
                 }
             }
 
+            SettingSliderRow(
+                label = "Timed Speed",
+                valueLabel = "${settings.scrollWpm} WPM",
+                value = settings.scrollWpm.toFloat(),
+                valueRange = PrompterSettings.MIN_WPM.toFloat()..PrompterSettings.MAX_WPM.toFloat(),
+                onValueChange = { onScrollWpmChange(it.roundToInt()) }
+            )
+
+            SegmentedOptionRow(
+                label = "Typeface",
+                options = listOf("Sans", "Serif"),
+                selectedIndex = if (settings.useSerifFont) 1 else 0,
+                onSelect = { idx -> onUseSerifChange(idx == 1) }
+            )
+
             AiDiagnosticCard(
                 availability = engineAvailability,
                 onDownload = onDownloadAi,
                 onRefresh = onRefreshAi
             )
         }
+    }
+}
+
+@Composable
+private fun TargetDurationSection(
+    targetMinutes: Int,
+    onTargetDurationChange: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Speech Target Time",
+                style = MaterialTheme.typography.labelLarge,
+                color = WarmIvory
+            )
+            Text(
+                text = if (targetMinutes == 0) "Off" else "$targetMinutes min",
+                style = MaterialTheme.typography.labelLarge,
+                color = CueGold
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PrompterSettings.TARGET_DURATION_PRESETS.forEach { preset ->
+                val selected = targetMinutes == preset
+                Surface(
+                    onClick = { onTargetDurationChange(preset) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) CueGoldDim else ObsidianElevated,
+                    border = BorderStroke(1.dp, if (selected) CueGoldBorder else HairlineBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (preset == 0) "Off" else "${preset}m",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (selected) CueGold else MutedSlate,
+                        modifier = Modifier
+                            .padding(vertical = 8.dp)
+                            .fillMaxWidth(),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+
+        Slider(
+            value = targetMinutes.toFloat(),
+            onValueChange = { onTargetDurationChange(it.roundToInt()) },
+            valueRange = 0f..PrompterSettings.MAX_TARGET_MINUTES.toFloat(),
+            colors = SliderDefaults.colors(
+                thumbColor = CueGold,
+                activeTrackColor = CueGold,
+                inactiveTrackColor = ObsidianElevated
+            )
+        )
     }
 }
 
@@ -266,14 +384,15 @@ private fun SegmentedOptionRow(
                 ) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.labelLarge.copy(
+                        style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                         ),
                         color = if (selected) CueGold else MutedSlate,
+                        maxLines = 1,
                         modifier = Modifier
                             .padding(vertical = 10.dp)
                             .fillMaxWidth(),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        textAlign = TextAlign.Center
                     )
                 }
             }
@@ -405,7 +524,7 @@ private fun AiDiagnosticCard(
                     Text(
                         text = availability.reason,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SpokenSlate
+                        color = MutedSlate
                     )
                 }
             }

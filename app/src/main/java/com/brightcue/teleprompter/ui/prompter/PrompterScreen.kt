@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,8 +46,14 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.TabletMac
+import androidx.compose.material.icons.rounded.TextDecrease
+import androidx.compose.material.icons.rounded.TextIncrease
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,6 +86,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -101,7 +109,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.brightcue.teleprompter.data.ScriptRepository
 import com.brightcue.teleprompter.data.SettingsRepository
+import com.brightcue.teleprompter.data.model.ModeStageProfile
 import com.brightcue.teleprompter.data.model.PrompterSettings
+import com.brightcue.teleprompter.data.model.StageMode
+import com.brightcue.teleprompter.data.model.StageModeDefaults
 import com.brightcue.teleprompter.data.model.TrackingMode
 import com.brightcue.teleprompter.speech.alignment.ScriptToken
 import com.brightcue.teleprompter.speech.alignment.ScriptTokenizer
@@ -119,13 +130,14 @@ import com.brightcue.teleprompter.ui.theme.MutedSlate
 import com.brightcue.teleprompter.ui.theme.ObsidianBg
 import com.brightcue.teleprompter.ui.theme.ObsidianElevated
 import com.brightcue.teleprompter.ui.theme.ObsidianGlass
+import com.brightcue.teleprompter.ui.theme.SoftCoral
+import com.brightcue.teleprompter.ui.theme.SoftCoralDim
 import com.brightcue.teleprompter.ui.theme.SpokenSlate
 import com.brightcue.teleprompter.ui.theme.WarmIvory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -148,11 +160,32 @@ fun PrompterScreen(
     )
     val state by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val haptics = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showMicSettingsDialog by remember { mutableStateOf(false) }
+
+    val smallestWidthDp = configuration.smallestScreenWidthDp
+    val viewportMinSideDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
+    val isTabletDevice = smallestWidthDp >= StageModeDefaults.TABLET_BREAKPOINT_DP ||
+        viewportMinSideDp >= StageModeDefaults.TABLET_BREAKPOINT_DP
+    val resolvedMode = StageModeDefaults.resolveMode(
+        preferred = state.settings.stageMode,
+        smallestWidthDp = smallestWidthDp,
+        viewportMinSideDp = viewportMinSideDp
+    )
+    val latestResolvedMode by rememberUpdatedState(resolvedMode)
+    val activeProfile = state.settings.profileFor(resolvedMode)
+    val timerSnapshot = SpeechPacingCalculator.compute(
+        elapsedSeconds = state.elapsedSeconds,
+        totalWords = state.wordCount,
+        currentWordIndex = state.currentWordIndex,
+        progressFraction = state.progressFraction,
+        configuredWpm = state.settings.scrollWpm,
+        targetDurationMinutes = state.settings.targetDurationMinutes
+    )
 
     // Activate volume-button & Bluetooth clicker interception only while prompter is visible
     DisposableEffect(hardwareRemoteController) {
@@ -183,7 +216,7 @@ fun PrompterScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            vm.startPlayback()
+            vm.startPlayback(latestResolvedMode)
         } else {
             val activity = context as? Activity
             val permanentlyDenied = activity != null &&
@@ -202,7 +235,7 @@ fun PrompterScreen(
                     )
                     if (res == SnackbarResult.ActionPerformed) {
                         vm.switchTrackingMode(TrackingMode.TIMED_SCROLL)
-                        vm.startPlayback()
+                        vm.startPlayback(latestResolvedMode)
                     }
                 }
             }
@@ -230,6 +263,24 @@ fun PrompterScreen(
         }
     }
 
+    // Gentle haptic nudge once when crossing into speech warning zone or overtime
+    var lastAlertedState by remember(state.resetGeneration) { mutableStateOf(PacingAlertState.NORMAL) }
+    LaunchedEffect(timerSnapshot.alertState, state.isRunning, state.resetGeneration) {
+        if (!state.isRunning) {
+            if (state.elapsedSeconds == 0) {
+                lastAlertedState = PacingAlertState.NORMAL
+            }
+            return@LaunchedEffect
+        }
+        val currentAlert = timerSnapshot.alertState
+        if (currentAlert != lastAlertedState &&
+            (currentAlert == PacingAlertState.WARNING || currentAlert == PacingAlertState.OVERTIME)
+        ) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        lastAlertedState = currentAlert
+    }
+
     fun handlePlayPause() {
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (state.isRunning || state.countdownRemaining != null) {
@@ -242,12 +293,12 @@ fun PrompterScreen(
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
             if (hasMic) {
-                vm.startPlayback()
+                vm.startPlayback(latestResolvedMode)
             } else {
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         } else {
-            vm.startPlayback()
+            vm.startPlayback(latestResolvedMode)
         }
     }
 
@@ -283,6 +334,9 @@ fun PrompterScreen(
 
     PrompterScreenContent(
         state = state,
+        resolvedMode = resolvedMode,
+        activeProfile = activeProfile,
+        timerSnapshot = timerSnapshot,
         snackbarHostState = snackbarHostState,
         onNavigateBack = {
             vm.pausePlayback()
@@ -314,7 +368,19 @@ fun PrompterScreen(
             }
             vm.switchTrackingMode(next)
         },
-        onToggleMirror = vm::toggleMirror,
+        onSelectStageMode = { mode ->
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            vm.updateStageMode(mode, showBanner = true)
+        },
+        onToggleMirror = { vm.toggleMirror(resolvedMode) },
+        onNudgeFontSize = { delta ->
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            vm.nudgeFontSize(resolvedMode, delta)
+        },
+        onCycleTargetDuration = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            vm.cycleTargetDuration()
+        },
         onOpenSettings = { showSettingsSheet = true },
         onManualWordAnchor = vm::onManualWordAnchor,
         onTimedScrollSync = vm::onTimedScrollSync
@@ -323,15 +389,20 @@ fun PrompterScreen(
     if (showSettingsSheet) {
         PrompterSettingsSheet(
             settings = state.settings,
+            resolvedMode = resolvedMode,
+            isTabletDevice = isTabletDevice,
             engineAvailability = state.engineAvailability,
-            onFontSizeChange = vm::updateFontSize,
-            onLineHeightChange = vm::updateLineHeight,
-            onHorizontalMarginChange = vm::updateHorizontalMargin,
+            onStageModeChange = { vm.updateStageMode(it) },
+            onTargetDurationChange = vm::updateTargetDurationMinutes,
+            onFontSizeChange = { vm.updateFontSize(resolvedMode, it) },
+            onLineHeightChange = { vm.updateLineHeight(resolvedMode, it) },
+            onHorizontalMarginChange = { vm.updateHorizontalMargin(resolvedMode, it) },
             onScrollWpmChange = vm::updateScrollWpm,
-            onEyeLineChange = vm::updateEyeLineFraction,
-            onCountdownChange = vm::updateCountdownSeconds,
+            onEyeLineChange = { vm.updateEyeLineFraction(resolvedMode, it) },
+            onCountdownChange = { vm.updateCountdownSeconds(resolvedMode, it) },
             onUseSerifChange = vm::updateUseSerifFont,
-            onMirrorChange = vm::updateMirrorHorizontal,
+            onMirrorChange = { vm.updateMirrorHorizontal(resolvedMode, it) },
+            onResetModeDefaults = { vm.resetModeDefaults(resolvedMode) },
             onDownloadAi = vm::downloadAiModel,
             onRefreshAi = vm::refreshAiAvailability,
             onDismiss = { showSettingsSheet = false }
@@ -373,7 +444,7 @@ fun PrompterScreen(
                     onClick = {
                         showMicSettingsDialog = false
                         vm.switchTrackingMode(TrackingMode.TIMED_SCROLL)
-                        vm.startPlayback()
+                        vm.startPlayback(latestResolvedMode)
                     }
                 ) {
                     Text("Use Timed Mode", color = CueGold)
@@ -386,13 +457,19 @@ fun PrompterScreen(
 @Composable
 fun PrompterScreenContent(
     state: PrompterUiState,
+    resolvedMode: StageMode,
+    activeProfile: ModeStageProfile,
+    timerSnapshot: SpeechTimerSnapshot,
     snackbarHostState: SnackbarHostState,
     onNavigateBack: () -> Unit,
     onToggleControls: () -> Unit,
     onPlayPause: () -> Unit,
     onReset: () -> Unit,
     onSwitchMode: () -> Unit,
+    onSelectStageMode: (StageMode) -> Unit,
     onToggleMirror: () -> Unit,
+    onNudgeFontSize: (Float) -> Unit,
+    onCycleTargetDuration: () -> Unit,
     onOpenSettings: () -> Unit,
     onManualWordAnchor: (Int) -> Unit,
     onTimedScrollSync: (wordIndex: Int, progressFraction: Float, reachedEnd: Boolean) -> Unit
@@ -400,26 +477,27 @@ fun PrompterScreenContent(
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var showRemainingInCompact by remember { mutableStateOf(false) }
 
     // Track ONLY genuine touch drags via DragInteraction so programmatic scroll never triggers re-anchor
     var isUserDragging by remember { mutableStateOf(false) }
     var pendingManualReanchor by remember { mutableStateOf(false) }
 
     val lineHeightPx = with(density) {
-        (state.settings.fontSizeSp * state.settings.lineHeightMultiplier).sp.toPx()
+        (activeProfile.fontSizeSp * activeProfile.lineHeightMultiplier).sp.toPx()
     }
 
     val styledScript = remember(
         state.scriptBody,
         state.tokens,
         state.currentWordIndex,
-        state.settings.fontSizeSp
+        activeProfile.fontSizeSp
     ) {
         buildStyledScript(
             body = state.scriptBody,
             tokens = state.tokens,
             currentWordIndex = state.currentWordIndex,
-            fontSizeSp = state.settings.fontSizeSp
+            fontSizeSp = activeProfile.fontSizeSp
         )
     }
 
@@ -648,15 +726,16 @@ fun PrompterScreenContent(
         }
     }
 
-    // Idle / paused target chaser for Reset, manual drag settle, and typography changes
+    // Idle / paused target chaser for Reset, manual drag settle, mode switch, and typography changes
     LaunchedEffect(
         state.currentWordIndex,
         state.resetGeneration,
         textLayoutResult,
-        state.settings.fontSizeSp,
-        state.settings.lineHeightMultiplier,
-        state.settings.horizontalMarginDp,
-        state.settings.eyeLineFraction,
+        resolvedMode,
+        activeProfile.fontSizeSp,
+        activeProfile.lineHeightMultiplier,
+        activeProfile.horizontalMarginDp,
+        activeProfile.eyeLineFraction,
         isUserDragging,
         pendingManualReanchor,
         state.isRunning,
@@ -710,8 +789,10 @@ fun PrompterScreenContent(
                 }
         ) {
             val isCompactHeight = maxHeight < 500.dp
+            val isWideViewport = maxWidth >= 600.dp
+            val maxReadingWidth = StageModeDefaults.maxReadingWidthDp(resolvedMode).dp
             val viewportHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-            val eyeLineY = viewportHeightPx * state.settings.eyeLineFraction
+            val eyeLineY = viewportHeightPx * activeProfile.eyeLineFraction
             val bandHeightPx = (lineHeightPx * 1.30f).coerceAtLeast(1f)
 
             // Align line 0's vertical center directly onto eyeLineY at scroll = 0
@@ -730,14 +811,16 @@ fun PrompterScreenContent(
                     .background(CueGoldDim.copy(alpha = 0.14f))
             )
 
-            // Main scrollable script column (horizontally mirrored ONLY here when enabled)
+            // Main scrollable script column centered cleanly for wide tablets/foldables
             Column(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxSize()
+                    .widthIn(max = maxReadingWidth)
                     .verticalScroll(scrollState)
-                    .padding(horizontal = state.settings.horizontalMarginDp.dp)
+                    .padding(horizontal = activeProfile.horizontalMarginDp.dp)
                     .graphicsLayer {
-                        scaleX = if (state.settings.mirrorHorizontal) -1f else 1f
+                        scaleX = if (activeProfile.mirrorHorizontal) -1f else 1f
                     }
             ) {
                 Spacer(modifier = Modifier.height(topSpacerDp))
@@ -745,8 +828,8 @@ fun PrompterScreenContent(
                     text = styledScript.annotatedText,
                     style = TextStyle(
                         fontFamily = if (state.settings.useSerifFont) FontFamily.Serif else FontFamily.SansSerif,
-                        fontSize = state.settings.fontSizeSp.sp,
-                        lineHeight = (state.settings.fontSizeSp * state.settings.lineHeightMultiplier).sp,
+                        fontSize = activeProfile.fontSizeSp.sp,
+                        lineHeight = (activeProfile.fontSizeSp * activeProfile.lineHeightMultiplier).sp,
                         // Constant Medium weight prevents line-wrap reflow when words highlight
                         fontWeight = FontWeight.Medium,
                         color = WarmIvory
@@ -757,10 +840,12 @@ fun PrompterScreenContent(
                 Spacer(modifier = Modifier.height(bottomSpacerDp))
             }
 
-            // Cue Gold side tick markers on the eye-line
+            // Cue Gold side tick markers aligned to the reading column edges
             Row(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .widthIn(max = maxReadingWidth)
                     .offset { IntOffset(0, (eyeLineY - with(density) { 1.25.dp.toPx() }).roundToInt()) }
                     .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -831,9 +916,12 @@ fun PrompterScreenContent(
                 )
             }
 
-            // Minimal Top HUD
+            // Mode-tailored Top HUD
             PrompterTopHud(
-                elapsedSeconds = state.elapsedSeconds,
+                resolvedMode = resolvedMode,
+                isWideViewport = isWideViewport,
+                timerSnapshot = timerSnapshot,
+                showRemainingInCompact = showRemainingInCompact,
                 trackingMode = state.settings.trackingMode,
                 isRunning = state.isRunning,
                 isAtPauseCue = state.isAtPauseCue,
@@ -842,6 +930,7 @@ fun PrompterScreenContent(
                 audioLevel = state.audioLevel,
                 dimmed = state.isRunning && !state.showControls,
                 compact = isCompactHeight,
+                onToggleTimerDisplay = { showRemainingInCompact = !showRemainingInCompact },
                 onNavigateBack = onNavigateBack,
                 onOpenSettings = onOpenSettings,
                 modifier = Modifier
@@ -916,11 +1005,16 @@ fun PrompterScreenContent(
                             color = ObsidianGlass,
                             border = BorderStroke(1.dp, HairlineBorder)
                         ) {
+                            val modeTag = if (state.settings.stageMode == StageMode.AUTO) {
+                                "${resolvedMode.displayName} (Auto)"
+                            } else {
+                                resolvedMode.displayName
+                            }
                             Text(
                                 text = if (state.settings.trackingMode == TrackingMode.VOICE_AI) {
-                                    "Press Play & speak — script follows your voice"
+                                    "$modeTag · Press Play & speak to follow your voice"
                                 } else {
-                                    "Press Play to auto-scroll at ${state.settings.scrollWpm} WPM"
+                                    "$modeTag · Auto-scroll at ${state.settings.scrollWpm} WPM"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MutedSlate,
@@ -929,14 +1023,25 @@ fun PrompterScreenContent(
                         }
                     }
 
+                    StageModeStrip(
+                        selectedPreference = state.settings.stageMode,
+                        resolvedMode = resolvedMode,
+                        onSelectMode = onSelectStageMode
+                    )
+
                     PrompterControlDock(
+                        resolvedMode = resolvedMode,
+                        isWideViewport = isWideViewport,
                         isRunning = state.isRunning || state.countdownRemaining != null,
                         trackingMode = state.settings.trackingMode,
-                        mirrorEnabled = state.settings.mirrorHorizontal,
+                        mirrorEnabled = activeProfile.mirrorHorizontal,
+                        targetDurationMinutes = state.settings.targetDurationMinutes,
                         onReset = onReset,
                         onSwitchMode = onSwitchMode,
                         onPlayPause = onPlayPause,
                         onToggleMirror = onToggleMirror,
+                        onNudgeFontSize = onNudgeFontSize,
+                        onCycleTargetDuration = onCycleTargetDuration,
                         onOpenSettings = onOpenSettings
                     )
                 }
@@ -963,7 +1068,10 @@ fun PrompterScreenContent(
 
 @Composable
 private fun PrompterTopHud(
-    elapsedSeconds: Int,
+    resolvedMode: StageMode,
+    isWideViewport: Boolean,
+    timerSnapshot: SpeechTimerSnapshot,
+    showRemainingInCompact: Boolean,
     trackingMode: TrackingMode,
     isRunning: Boolean,
     isAtPauseCue: Boolean,
@@ -972,12 +1080,18 @@ private fun PrompterTopHud(
     audioLevel: Float,
     dimmed: Boolean,
     compact: Boolean,
+    onToggleTimerDisplay: () -> Unit,
     onNavigateBack: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val targetAlpha = when {
+        !dimmed -> 1f
+        resolvedMode == StageMode.LECTERN -> 0.78f
+        else -> 0.45f
+    }
     val hudAlpha by animateFloatAsState(
-        targetValue = if (dimmed) 0.45f else 1f,
+        targetValue = targetAlpha,
         animationSpec = tween(250),
         label = "hudAlpha"
     )
@@ -1022,15 +1136,118 @@ private fun PrompterTopHud(
 
         Spacer(modifier = Modifier.weight(1f))
 
-        Surface(
-            shape = CircleShape,
-            color = ObsidianGlass,
-            border = BorderStroke(1.dp, HairlineBorder)
-        ) {
+        SpeechTimerHudPill(
+            resolvedMode = resolvedMode,
+            isWideViewport = isWideViewport,
+            compact = compact,
+            isRunning = isRunning,
+            timerSnapshot = timerSnapshot,
+            showRemainingInCompact = showRemainingInCompact,
+            onClick = onToggleTimerDisplay
+        )
+    }
+}
+
+@Composable
+private fun SpeechTimerHudPill(
+    resolvedMode: StageMode,
+    isWideViewport: Boolean,
+    compact: Boolean,
+    isRunning: Boolean,
+    timerSnapshot: SpeechTimerSnapshot,
+    showRemainingInCompact: Boolean,
+    onClick: () -> Unit
+) {
+    val borderColor = when (timerSnapshot.alertState) {
+        PacingAlertState.OVERTIME -> SoftCoral.copy(alpha = 0.75f)
+        PacingAlertState.WARNING -> CueGold.copy(alpha = 0.75f)
+        PacingAlertState.NORMAL -> HairlineBorder
+    }
+    val containerColor = when (timerSnapshot.alertState) {
+        PacingAlertState.OVERTIME -> SoftCoralDim
+        PacingAlertState.WARNING -> CueGoldDim
+        PacingAlertState.NORMAL -> ObsidianGlass
+    }
+    val accentColor = when (timerSnapshot.alertState) {
+        PacingAlertState.OVERTIME -> SoftCoral
+        PacingAlertState.WARNING -> CueGold
+        PacingAlertState.NORMAL -> WarmIvory
+    }
+
+    val showExpandedLecternCapsule = resolvedMode == StageMode.LECTERN && (isWideViewport || !compact)
+    val elapsedText = SpeechPacingCalculator.formatClock(timerSnapshot.elapsedSeconds)
+
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        if (showExpandedLecternCapsule) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = elapsedText,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = accentColor
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(14.dp)
+                        .background(HairlineBorderStrong)
+                )
+                val secondaryText = if (timerSnapshot.targetRemainingSeconds != null) {
+                    SpeechPacingCalculator.formatRemainingShort(timerSnapshot.targetRemainingSeconds)
+                } else {
+                    SpeechPacingCalculator.formatRemainingShort(timerSnapshot.estimatedRemainingSeconds)
+                }
+                Text(
+                    text = secondaryText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (timerSnapshot.alertState == PacingAlertState.NORMAL) MutedSlate else accentColor
+                )
+                if (timerSnapshot.targetDurationSeconds > 0 && isRunning) {
+                    val paceInfo = when {
+                        timerSnapshot.alertState == PacingAlertState.OVERTIME -> "Overtime" to SoftCoral
+                        timerSnapshot.paceDelta == PaceDelta.BEHIND -> "Pick up pace" to CueGold
+                        timerSnapshot.paceDelta == PaceDelta.AHEAD -> "Ahead" to WarmIvory
+                        timerSnapshot.paceDelta == PaceDelta.ON_PACE -> "On pace" to LiveEmerald
+                        else -> null
+                    }
+                    if (paceInfo != null) {
+                        Text(
+                            text = "· ${paceInfo.first}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = paceInfo.second
+                        )
+                    }
+                }
+            }
+        } else {
+            val compactText = when {
+                timerSnapshot.targetRemainingSeconds != null -> {
+                    if (showRemainingInCompact) {
+                        SpeechPacingCalculator.formatRemainingShort(timerSnapshot.targetRemainingSeconds)
+                    } else {
+                        "$elapsedText / ${SpeechPacingCalculator.formatClock(timerSnapshot.targetDurationSeconds)}"
+                    }
+                }
+                showRemainingInCompact -> {
+                    SpeechPacingCalculator.formatRemainingShort(timerSnapshot.estimatedRemainingSeconds)
+                }
+                !compact -> {
+                    "$elapsedText · ${SpeechPacingCalculator.formatClock(timerSnapshot.estimatedRemainingSeconds)} left"
+                }
+                else -> elapsedText
+            }
             Text(
-                text = formatElapsed(elapsedSeconds),
+                text = compactText,
                 style = MaterialTheme.typography.labelLarge,
-                color = WarmIvory,
+                color = accentColor,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
             )
         }
@@ -1127,16 +1344,81 @@ private fun VoicePulseBars(level: Float, color: Color) {
 }
 
 @Composable
+private fun StageModeStrip(
+    selectedPreference: StageMode,
+    resolvedMode: StageMode,
+    onSelectMode: (StageMode) -> Unit
+) {
+    val deviceModes = listOf(StageMode.HANDHELD, StageMode.LECTERN, StageMode.CAMERA_RIG)
+    Surface(
+        shape = CircleShape,
+        color = ObsidianGlass,
+        border = BorderStroke(1.dp, HairlineBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            deviceModes.forEach { mode ->
+                val isActive = resolvedMode == mode
+                val isAutoActive = selectedPreference == StageMode.AUTO && isActive
+                val icon = when (mode) {
+                    StageMode.HANDHELD, StageMode.AUTO -> Icons.Rounded.Smartphone
+                    StageMode.LECTERN -> Icons.Rounded.TabletMac
+                    StageMode.CAMERA_RIG -> Icons.Rounded.Videocam
+                }
+                Surface(
+                    onClick = { onSelectMode(mode) },
+                    shape = CircleShape,
+                    color = if (isActive) CueGoldDim else Color.Transparent,
+                    border = if (isActive) BorderStroke(1.dp, CueGold.copy(alpha = 0.55f)) else null
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = mode.displayName,
+                            tint = if (isActive) CueGold else MutedSlate,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (isAutoActive) "${mode.shortLabel} · Auto" else mode.shortLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (isActive) CueGold else MutedSlate,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PrompterControlDock(
+    resolvedMode: StageMode,
+    isWideViewport: Boolean,
     isRunning: Boolean,
     trackingMode: TrackingMode,
     mirrorEnabled: Boolean,
+    targetDurationMinutes: Int,
     onReset: () -> Unit,
     onSwitchMode: () -> Unit,
     onPlayPause: () -> Unit,
     onToggleMirror: () -> Unit,
+    onNudgeFontSize: (Float) -> Unit,
+    onCycleTargetDuration: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val isLecternWide = resolvedMode == StageMode.LECTERN && isWideViewport
+    val playSize = if (isLecternWide) 62.dp else 54.dp
+
     Surface(
         shape = RoundedCornerShape(30.dp),
         color = ObsidianGlass,
@@ -1144,9 +1426,12 @@ private fun PrompterControlDock(
         shadowElevation = 12.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.padding(
+                horizontal = if (isLecternWide) 14.dp else 10.dp,
+                vertical = 7.dp
+            ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isLecternWide) 6.dp else 4.dp)
         ) {
             DockActionButton(
                 icon = Icons.Rounded.Replay,
@@ -1154,6 +1439,15 @@ private fun PrompterControlDock(
                 tint = WarmIvory,
                 onClick = onReset
             )
+
+            if (isLecternWide) {
+                DockActionButton(
+                    icon = Icons.Rounded.TextDecrease,
+                    label = "A-",
+                    tint = WarmIvory,
+                    onClick = { onNudgeFontSize(-4f) }
+                )
+            }
 
             DockActionButton(
                 icon = if (trackingMode == TrackingMode.VOICE_AI) {
@@ -1173,24 +1467,42 @@ private fun PrompterControlDock(
                 color = CueGold,
                 modifier = Modifier
                     .padding(horizontal = 4.dp)
-                    .size(54.dp)
+                    .size(playSize)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isRunning) "Pause" else "Start",
                         tint = ObsidianBg,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(if (isLecternWide) 32.dp else 28.dp)
                     )
                 }
             }
 
-            DockActionButton(
-                icon = Icons.Rounded.Flip,
-                label = "Mirror",
-                tint = if (mirrorEnabled) CueGold else MutedSlate,
-                onClick = onToggleMirror
-            )
+            if (resolvedMode == StageMode.CAMERA_RIG) {
+                DockActionButton(
+                    icon = Icons.Rounded.Flip,
+                    label = "Mirror",
+                    tint = if (mirrorEnabled) CueGold else MutedSlate,
+                    onClick = onToggleMirror
+                )
+            } else {
+                DockActionButton(
+                    icon = Icons.Rounded.Timer,
+                    label = if (targetDurationMinutes == 0) "Goal" else "${targetDurationMinutes}m",
+                    tint = if (targetDurationMinutes > 0) CueGold else MutedSlate,
+                    onClick = onCycleTargetDuration
+                )
+            }
+
+            if (isLecternWide) {
+                DockActionButton(
+                    icon = Icons.Rounded.TextIncrease,
+                    label = "A+",
+                    tint = WarmIvory,
+                    onClick = { onNudgeFontSize(+4f) }
+                )
+            }
 
             DockActionButton(
                 icon = Icons.Rounded.Tune,
@@ -1366,33 +1678,38 @@ private fun buildStyledScript(
     )
 }
 
-private fun formatElapsed(totalSeconds: Int): String {
-    val mins = totalSeconds / 60
-    val secs = totalSeconds % 60
-    return String.format(Locale.US, "%02d:%02d", mins, secs)
-}
-
 @Preview(showBackground = true, backgroundColor = 0xFF090A0D)
 @Composable
 private fun PrompterScreenPreview() {
     val sampleBody = "Good morning, everyone, and thank you for being here today.\n\n[PAUSE]\n\nBrightCue listens on-device and follows your natural voice."
     val tokens = ScriptTokenizer.tokenize(sampleBody)
+    val wordCount = tokens.count { it.kind == TokenKind.WORD }
     BrightCueTheme {
         PrompterScreenContent(
             state = PrompterUiState(
                 scriptTitle = "Keynote Opening",
                 scriptBody = sampleBody,
                 tokens = tokens,
-                wordCount = tokens.count { it.kind == TokenKind.WORD },
-                settings = PrompterSettings(),
+                wordCount = wordCount,
+                settings = PrompterSettings(targetDurationMinutes = 5),
                 engineAvailability = EngineAvailability.Ready(SpeechEngineKind.MLKIT_GENAI_ADVANCED),
                 activeEngineKind = SpeechEngineKind.MLKIT_GENAI_ADVANCED,
                 isRunning = true,
                 currentWordIndex = 4,
                 progressFraction = 0.25f,
-                elapsedSeconds = 18,
+                elapsedSeconds = 68,
                 audioLevel = 0.65f,
                 showControls = true
+            ),
+            resolvedMode = StageMode.HANDHELD,
+            activeProfile = StageModeDefaults.handheld,
+            timerSnapshot = SpeechPacingCalculator.compute(
+                elapsedSeconds = 68,
+                totalWords = wordCount,
+                currentWordIndex = 4,
+                progressFraction = 0.25f,
+                configuredWpm = 145,
+                targetDurationMinutes = 5
             ),
             snackbarHostState = remember { SnackbarHostState() },
             onNavigateBack = {},
@@ -1400,7 +1717,63 @@ private fun PrompterScreenPreview() {
             onPlayPause = {},
             onReset = {},
             onSwitchMode = {},
+            onSelectStageMode = {},
             onToggleMirror = {},
+            onNudgeFontSize = {},
+            onCycleTargetDuration = {},
+            onOpenSettings = {},
+            onManualWordAnchor = {},
+            onTimedScrollSync = { _, _, _ -> }
+        )
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF090A0D, widthDp = 900, heightDp = 1200)
+@Composable
+private fun PrompterTabletLecternPreview() {
+    val sampleBody = "Thank you all for joining today's keynote address.\n\n[PAUSE]\n\nWe built BrightCue for speakers on stage, so your tablet lectern reads cleanly at podium distance."
+    val tokens = ScriptTokenizer.tokenize(sampleBody)
+    val wordCount = tokens.count { it.kind == TokenKind.WORD }
+    BrightCueTheme {
+        PrompterScreenContent(
+            state = PrompterUiState(
+                scriptTitle = "Annual Summit Keynote",
+                scriptBody = sampleBody,
+                tokens = tokens,
+                wordCount = wordCount,
+                settings = PrompterSettings(
+                    stageMode = StageMode.LECTERN,
+                    targetDurationMinutes = 10
+                ),
+                engineAvailability = EngineAvailability.Ready(SpeechEngineKind.MLKIT_GENAI_ADVANCED),
+                activeEngineKind = SpeechEngineKind.MLKIT_GENAI_ADVANCED,
+                isRunning = true,
+                currentWordIndex = 7,
+                progressFraction = 0.30f,
+                elapsedSeconds = 135,
+                audioLevel = 0.72f,
+                showControls = true
+            ),
+            resolvedMode = StageMode.LECTERN,
+            activeProfile = StageModeDefaults.lectern,
+            timerSnapshot = SpeechPacingCalculator.compute(
+                elapsedSeconds = 135,
+                totalWords = wordCount,
+                currentWordIndex = 7,
+                progressFraction = 0.30f,
+                configuredWpm = 145,
+                targetDurationMinutes = 10
+            ),
+            snackbarHostState = remember { SnackbarHostState() },
+            onNavigateBack = {},
+            onToggleControls = {},
+            onPlayPause = {},
+            onReset = {},
+            onSwitchMode = {},
+            onSelectStageMode = {},
+            onToggleMirror = {},
+            onNudgeFontSize = {},
+            onCycleTargetDuration = {},
             onOpenSettings = {},
             onManualWordAnchor = {},
             onTimedScrollSync = { _, _, _ -> }

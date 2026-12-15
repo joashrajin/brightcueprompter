@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.brightcue.teleprompter.data.ScriptRepository
 import com.brightcue.teleprompter.data.SettingsRepository
 import com.brightcue.teleprompter.data.model.PrompterSettings
+import com.brightcue.teleprompter.data.model.StageMode
 import com.brightcue.teleprompter.data.model.TrackingMode
 import com.brightcue.teleprompter.speech.alignment.AlignmentUpdate
 import com.brightcue.teleprompter.speech.alignment.ScriptAligner
@@ -14,6 +15,7 @@ import com.brightcue.teleprompter.speech.engine.EngineAvailability
 import com.brightcue.teleprompter.speech.engine.SpeechEngineKind
 import com.brightcue.teleprompter.speech.engine.SpeechEngineManager
 import com.brightcue.teleprompter.speech.engine.SpeechEvent
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -118,7 +120,7 @@ class PrompterViewModel(
         _uiState.update { it.copy(hudBannerMessage = "$next WPM") }
     }
 
-    fun startPlayback() {
+    fun startPlayback(resolvedMode: StageMode = StageMode.HANDHELD) {
         val state = _uiState.value
         if (state.isRunning || state.countdownRemaining != null) return
         if (state.wordCount == 0) return
@@ -128,11 +130,12 @@ class PrompterViewModel(
         }
 
         val currentState = _uiState.value
-        val shouldCountdown = currentState.currentWordIndex < 0 && currentState.settings.countdownSeconds > 0
+        val countdownSeconds = currentState.settings.profileFor(resolvedMode).countdownSeconds
+        val shouldCountdown = currentState.currentWordIndex < 0 && countdownSeconds > 0
         if (shouldCountdown) {
             countdownJob?.cancel()
             countdownJob = viewModelScope.launch {
-                for (sec in currentState.settings.countdownSeconds downTo 1) {
+                for (sec in countdownSeconds downTo 1) {
                     _uiState.update { it.copy(countdownRemaining = sec, showControls = false) }
                     delay(1_000L)
                 }
@@ -227,43 +230,93 @@ class PrompterViewModel(
         }
     }
 
-    fun toggleMirror() {
-        val next = !_uiState.value.settings.mirrorHorizontal
+    fun updateStageMode(mode: StageMode, showBanner: Boolean = false) {
         viewModelScope.launch {
-            settingsRepository.updateMirrorHorizontal(next)
+            settingsRepository.updateStageMode(mode)
+        }
+        if (showBanner) {
+            val label = when (mode) {
+                StageMode.AUTO -> "Auto mode"
+                StageMode.HANDHELD -> "Handheld mode"
+                StageMode.LECTERN -> "Lectern mode"
+                StageMode.CAMERA_RIG -> "Camera Rig mode"
+            }
+            _uiState.update { it.copy(hudBannerMessage = label) }
         }
     }
 
-    fun updateMirrorHorizontal(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.updateMirrorHorizontal(enabled) }
+    fun toggleMirror(mode: StageMode) {
+        val next = !_uiState.value.settings.profileFor(mode).mirrorHorizontal
+        viewModelScope.launch {
+            settingsRepository.updateMirrorHorizontal(mode, next)
+        }
     }
 
-    fun updateFontSize(sp: Float) {
-        viewModelScope.launch { settingsRepository.updateFontSize(sp) }
+    fun updateMirrorHorizontal(mode: StageMode, enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.updateMirrorHorizontal(mode, enabled) }
     }
 
-    fun updateLineHeight(multiplier: Float) {
-        viewModelScope.launch { settingsRepository.updateLineHeight(multiplier) }
+    fun updateFontSize(mode: StageMode, sp: Float) {
+        viewModelScope.launch { settingsRepository.updateFontSize(mode, sp) }
     }
 
-    fun updateHorizontalMargin(dp: Float) {
-        viewModelScope.launch { settingsRepository.updateHorizontalMargin(dp) }
+    fun nudgeFontSize(mode: StageMode, deltaSp: Float) {
+        val current = _uiState.value.settings.profileFor(mode).fontSizeSp
+        val next = (current + deltaSp).coerceIn(
+            PrompterSettings.MIN_FONT_SIZE_SP,
+            PrompterSettings.MAX_FONT_SIZE_SP
+        )
+        viewModelScope.launch { settingsRepository.updateFontSize(mode, next) }
+        _uiState.update { it.copy(hudBannerMessage = "${next.roundToInt()} sp") }
+    }
+
+    fun updateLineHeight(mode: StageMode, multiplier: Float) {
+        viewModelScope.launch { settingsRepository.updateLineHeight(mode, multiplier) }
+    }
+
+    fun updateHorizontalMargin(mode: StageMode, dp: Float) {
+        viewModelScope.launch { settingsRepository.updateHorizontalMargin(mode, dp) }
     }
 
     fun updateScrollWpm(wpm: Int) {
         viewModelScope.launch { settingsRepository.updateScrollWpm(wpm) }
     }
 
-    fun updateEyeLineFraction(fraction: Float) {
-        viewModelScope.launch { settingsRepository.updateEyeLineFraction(fraction) }
+    fun updateEyeLineFraction(mode: StageMode, fraction: Float) {
+        viewModelScope.launch { settingsRepository.updateEyeLineFraction(mode, fraction) }
     }
 
-    fun updateCountdownSeconds(seconds: Int) {
-        viewModelScope.launch { settingsRepository.updateCountdownSeconds(seconds) }
+    fun updateCountdownSeconds(mode: StageMode, seconds: Int) {
+        viewModelScope.launch { settingsRepository.updateCountdownSeconds(mode, seconds) }
     }
 
     fun updateUseSerifFont(useSerif: Boolean) {
         viewModelScope.launch { settingsRepository.updateUseSerifFont(useSerif) }
+    }
+
+    fun resetModeDefaults(mode: StageMode) {
+        viewModelScope.launch {
+            settingsRepository.resetModeProfile(mode)
+        }
+        _uiState.update { it.copy(hudBannerMessage = "${mode.displayName} defaults restored") }
+    }
+
+    fun updateTargetDurationMinutes(minutes: Int) {
+        viewModelScope.launch { settingsRepository.updateTargetDurationMinutes(minutes) }
+    }
+
+    fun cycleTargetDuration() {
+        val presets = PrompterSettings.TARGET_DURATION_PRESETS
+        val current = _uiState.value.settings.targetDurationMinutes
+        val currentIdx = presets.indexOf(current)
+        val next = if (currentIdx >= 0) {
+            presets[(currentIdx + 1) % presets.size]
+        } else {
+            presets.firstOrNull { it > current } ?: presets.first()
+        }
+        viewModelScope.launch { settingsRepository.updateTargetDurationMinutes(next) }
+        val label = if (next == 0) "Target time: Off" else "Target time: ${next}m"
+        _uiState.update { it.copy(hudBannerMessage = label) }
     }
 
     fun downloadAiModel() {
